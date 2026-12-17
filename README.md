@@ -23,6 +23,18 @@ Measured on an Apple M4 (10 cores) with the CLI, compressing a 419 MB folder of 
 | Now, ZIP | 2.1 s | 108.9 MB ZIP |
 | Now, TAR.ZST | 11.1 s | 59.5 MB TAR.ZST |
 
+## Download
+
+Every [release](https://github.com/latreon/file-composer/releases) has ready-made downloads for macOS, Linux and Windows, on Intel (`amd64`) and ARM (`arm64`), with a `checksums.txt` to verify them:
+
+- `file-compressor_<version>_<os>_<arch>`: the CLI.
+- `file-compressor-api_<version>_<os>_<arch>`: the API for the web interface.
+- `file-compressor-web_<version>.zip`: the built web interface. Unzip it, run `npm ci --omit=dev && npx next start`, and start the API next to it on port 8080.
+
+On macOS, run `xattr -d com.apple.quarantine file-compressor` once if the system blocks the downloaded binary.
+
+To build from source instead, read on.
+
 ## Requirements
 
 - Go 1.25 or newer
