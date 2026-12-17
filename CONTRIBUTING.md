@@ -69,6 +69,12 @@ fix(archiver): keep file permissions when extracting tar.zst
 
 Types: `feat`, `fix`, `perf`, `docs`, `refactor`, `test`, `chore`.
 
+## Releases
+
+Releases are automatic. The version and the changelog come from commit messages, which is why the commit format above matters: `feat` raises the minor version, `fix` and `perf` raise the patch version.
+
+After each merge into `master`, a bot keeps a "chore(master): release x.y.z" pull request up to date with the next version and changelog. When a maintainer merges it, GitHub Actions creates the tag and the release and attaches the CLI, API and web downloads.
+
 ## Pull requests
 
 Describe what changed and why, and say how you tested it. Add a screenshot for visible changes and numbers for speed changes. Link the issue the pull request closes.

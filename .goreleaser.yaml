@@ -1,0 +1,47 @@
+version: 2
+
+builds:
+  - id: cli
+    main: ./cmd/file-compressor
+    binary: file-compressor
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ldflags: [-s -w]
+
+  - id: api
+    main: ./cmd/api
+    binary: file-compressor-api
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ldflags: [-s -w]
+
+archives:
+  - id: cli
+    ids: [cli]
+    name_template: "file-compressor_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [README.md, LICENSE]
+
+  - id: api
+    ids: [api]
+    name_template: "file-compressor-api_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [README.md, LICENSE]
+
+checksum:
+  name_template: checksums.txt
+
+# release-please writes the release notes and creates the release; GoReleaser only adds the files.
+changelog:
+  disable: true
+
+release:
+  mode: keep-existing
