@@ -1,148 +1,103 @@
-# Advanced File Compressor
+# FileCompressor
 
-A high-performance, feature-rich file compression and extraction utility written in Go, with multiple user interfaces:
+Make files smaller from the command line, a desktop app or the browser. Written in Go, with a Next.js web interface.
 
-1. **Command-line interface** for scripting and power users
-2. **Native GUI** built with Fyne for desktop integration
-3. **Web-based UI** built with Next.js for browser access
+![Compressing a 5.4 MB CSV file to 1.5 MB in the web interface](docs/demo.gif)
 
 ## Features
 
-Current features:
-- Compress files and directories to ZIP format
-- Extract files from ZIP archives
-- Progress tracking with ETA and speed information
-- Multiple user interfaces (CLI, GUI, Web)
-- Drag-and-drop file uploads in GUI and Web interfaces
-- Auto-detection of archive types for extraction
-- Auto-generated filenames based on the source
-- Format selection (ZIP, TAR, GZ, BZ2, XZ)
-- Real-time progress visualization
+- Three interfaces: a CLI for scripts, a native desktop app built with Fyne, and a web interface with drag and drop.
+- ZIP archives that open everywhere. Large files are compressed on all CPU cores, small files in parallel, and files that are already compressed (photos, video, audio, archives) are stored as they are.
+- TAR.ZST archives for the smallest size. They need the `zstd` tool to open, for example `zstd -dc archive.tar.zst | tar -x`.
+- PDF, PNG and JPG optimization. PDF uses Ghostscript when it is installed and pdfcpu otherwise. Image output is lossy and scales large images down, then runs through `jpegtran` or `oxipng` when they are installed.
+- Extraction of ZIP and TAR.ZST archives.
+- Web interface in light and dark mode, with upload progress and a before and after size comparison.
 
-Planned features:
-- Support for additional formats (TAR, GZ, BZ2, XZ, 7z)
-- Encryption with AES-256
-- Archive splitting
-- Selective extraction
-- Cloud integration
-- Smart compression settings based on file types
-- Batch processing and compression profiles
-- Incremental archiving
-- Archive integrity checking
-- File preview
+## Speed
 
-## Installation
+Measured on an Apple M4 (10 cores) with the CLI, compressing a 419 MB folder of 19,273 source files:
 
-### Prerequisites
+| Version | Time | Output |
+|---|---|---|
+| Before parallel compression | 16.5 s | 108.2 MB ZIP |
+| Now, ZIP | 2.1 s | 108.9 MB ZIP |
+| Now, TAR.ZST | 11.1 s | 59.5 MB TAR.ZST |
 
-- Go 1.17 or higher
-- For Native GUI: A working graphics environment (X11, Wayland, macOS, or Windows)
-- For Web UI: Node.js 18.x or higher and npm/yarn
+## Requirements
 
-### Building from source
+- Go 1.25 or newer
+- Node.js 18.17 or newer, for the web interface
+- A graphics environment (macOS, Windows, X11 or Wayland), for the desktop app
+- Optional: Ghostscript for better PDF results, `jpegtran` and `oxipng` for smaller images
 
-1. Clone the repository:
-```
-git clone https://github.com/your-username/file-compressor.git
-cd file-compressor
-```
-
-2. Build the command-line application:
-```
-make build
-```
-
-3. Build the GUI application:
-```
-make build-gui
-```
-
-4. For the Web UI, install dependencies:
-```
-cd web-ui
-npm install
-```
-
-## Usage
-
-### Command-line Interface
-
-Compress a file or directory:
-```
-./build/file-compressor compress <source> <destination> [format]
-```
-
-Extract an archive:
-```
-./build/file-compressor extract <source> <destination>
-```
-
-### Native GUI Application
-
-Run the GUI application:
-```
-./build/file-compressor-gui
-```
-
-### Web-based Interface
-
-1. Start the API server:
-```
-go run ./cmd/api
-```
-
-2. Start the Next.js frontend (in a separate terminal):
-```
-cd web-ui
-npm run dev
-```
-
-3. Open your browser and navigate to `http://localhost:3000`
-
-Alternatively, you can use the provided script to run both the API server and the web frontend:
-```
-./run.sh
-```
-
-## Project Structure
-
-- `cmd/file-compressor`: CLI application
-- `cmd/gui`: Desktop GUI application (using Fyne)
-- `cmd/api`: REST API server for the web interface
-- `pkg/archiver`: Core compression/extraction functionality
-- `pkg/utils`: Utility functions like progress tracking
-- `web-ui`: Next.js-based web interface
-- `build`: Compiled executables
-- `uploads`: Temporary storage for uploaded files
-- `compressed`: Storage for compressed output files
-
-## Maintenance
-
-To clean up temporary files and build artifacts:
+## Getting started
 
 ```bash
-./clean.sh
+git clone https://github.com/latreon/file-composer.git
+cd file-composer
+make build       # CLI in build/file-compressor
+make build-gui   # desktop app in build/file-compressor-gui
 ```
 
-## Development
+### Command line
 
-Run the applications in development mode:
-
+```bash
+./build/file-compressor compress <source> <destination> [format]
+./build/file-compressor extract <archive> <destination>
 ```
-# Run CLI
-make run
 
-# Run GUI
+Formats: `zip` (default), `tar.zst`, `pdf`, `png`, `jpg`, `jpeg`. For example:
+
+```bash
+./build/file-compressor compress ./photos photos.tar.zst tar.zst
+```
+
+### Desktop app
+
+```bash
 make run-gui
+```
 
-# Run Web UI (both API and frontend)
+### Web interface
+
+```bash
 ./run.sh
 ```
+
+This starts the API on http://localhost:8080 and the web interface on http://localhost:3000. Uploads are limited to 100 MB. An hourly cleanup deletes uploaded and compressed files once they are an hour old.
+
+To run the two parts on their own:
+
+```bash
+go run ./cmd/api
+cd web-ui && npm install && npm run dev
+```
+
+## Project structure
+
+| Path | Purpose |
+|---|---|
+| `cmd/file-compressor` | CLI |
+| `cmd/gui` | Desktop app (Fyne) |
+| `cmd/api` | REST API for the web interface |
+| `pkg/archiver` | Compression and extraction |
+| `pkg/utils` | Parallel deflate writer and progress tracking |
+| `web-ui` | Next.js web interface |
+| `uploads`, `compressed` | Temporary files of the API |
+
+`./clean.sh` removes build output and temporary files.
+
+## Roadmap
+
+- 7z support
+- AES-256 encryption
+- Archive splitting
+- Selective extraction
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) to get set up, and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE file for details. 
+[MIT](LICENSE). The background painting in the web interface is J. M. W. Turner's *The Fighting Temeraire* (1839, National Gallery, London), which is in the public domain.
