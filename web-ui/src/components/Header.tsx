@@ -37,7 +37,7 @@ export default function Header({ isCompact = false }: HeaderProps) {
                     </span>
                 </Link>
                 <a
-                    href="https://github.com/latreon/file-compressor"
+                    href="https://github.com/latreon/file-composer"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-2 rounded-full px-4 py-2 text-[14px] font-medium ring-1 ring-inset ring-[rgb(var(--painting-ink)/0.3)] transition-colors duration-150 hover:bg-[rgb(var(--painting-ink)/0.12)]"
