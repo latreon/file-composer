@@ -2,33 +2,133 @@
 @tailwind components;
 @tailwind utilities;
 
-@layer components {
-  .card {
-    @apply rounded-lg bg-white dark:bg-gray-800 shadow-md overflow-hidden;
-  }
-  
-  .btn {
-    @apply px-4 py-2 rounded-md transition-colors font-medium;
-  }
-  
-  .btn-primary {
-    @apply bg-primary text-white hover:bg-blue-600;
-  }
-}
-
 :root {
-  --foreground-rgb: 0, 0, 0;
-  --background-rgb: 255, 255, 255;
+  --paper: 242 240 232;
+  --surface: 251 250 245;
+  --ink: 17 18 15;
+  --muted: 95 96 87;
+  --line: 17 18 15;
+  --accent: 154 79 34;
+  --danger: 163 45 38;
+  --painting-ink: 248 243 234;
+  --painting-accent: 240 193 156;
+  --painting-shadow: 74 69 58;
+  color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --foreground-rgb: 255, 255, 255;
-    --background-rgb: 30, 30, 30;
+    --paper: 17 18 15;
+    --surface: 26 27 22;
+    --ink: 242 240 232;
+    --muted: 165 166 155;
+    --line: 242 240 232;
+    --accent: 229 172 130;
+    --danger: 240 138 122;
+    color-scheme: dark;
   }
 }
 
+/* The painting covers the whole window. Its darkened average color shows while it loads or if it fails. */
+html {
+  background: rgb(var(--painting-shadow));
+}
+
 body {
-  color: rgb(var(--foreground-rgb));
-  background: rgb(var(--background-rgb));
-} 
+  color: rgb(var(--ink));
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: rgb(var(--accent) / 0.28);
+  color: rgb(var(--ink));
+}
+
+:focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: 3px;
+}
+
+* {
+  scrollbar-color: rgb(var(--muted) / 0.45) transparent;
+}
+
+a {
+  text-underline-offset: 0.22em;
+  text-decoration-thickness: 1px;
+}
+
+@layer components {
+  .tool-panel {
+    box-shadow:
+      0 1px 0 rgb(255 255 255 / 0.05) inset,
+      0 28px 64px -28px rgb(17 18 15 / 0.42);
+  }
+
+  .painting-scrim {
+    background:
+      linear-gradient(to bottom, rgb(17 18 15 / 0.6) 0%, rgb(17 18 15 / 0.38) 32%, rgb(17 18 15 / 0.22) 55%, rgb(17 18 15 / 0.5) 88%, rgb(17 18 15 / 0.7) 100%);
+  }
+
+  .button-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-ink px-6 py-3 text-[15px] font-medium text-paper transition-[transform,opacity] duration-150 ease-out-expo hover:opacity-85 active:scale-[0.98];
+  }
+
+  .button-quiet {
+    @apply inline-flex items-center justify-center gap-2 rounded-full px-4 py-3 text-[15px] font-medium text-muted transition-colors duration-150 hover:text-ink;
+  }
+}
+
+@keyframes painting-in {
+  from {
+    filter: blur(16px) saturate(0.7);
+    transform: scale(1.05);
+  }
+  to {
+    filter: blur(0) saturate(1);
+    transform: scale(1);
+  }
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes compressing-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+.animate-painting-in {
+  animation: painting-in 1.8s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-rise-in {
+  animation: rise-in 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-compressing-sweep {
+  animation: compressing-sweep 1.4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

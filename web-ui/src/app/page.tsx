@@ -20,84 +20,87 @@ export default function Home() {
     const [format, setFormat] = useState<string>('')
     const [isLoading, setIsLoading] = useState<boolean>(false)
     const [result, setResult] = useState<CompressionResponse | null>(null)
+    const [uploadingFile, setUploadingFile] = useState<File | null>(null)
+    const [uploadProgress, setUploadProgress] = useState<number>(0)
 
-    const handleCompression = async (file: File) => {
+    // Uses XMLHttpRequest because fetch does not report upload progress.
+    const handleCompression = (file: File) => {
+        setUploadingFile(file)
+        setUploadProgress(0)
         setIsLoading(true)
         setResult(null)
 
-        try {
-            // Create form data to send the file
-            const formData = new FormData()
-            formData.append('file', file)
-            
-            // Only append format if it's selected
-            if (format) {
-                formData.append('format', format)
+        const formData = new FormData()
+        formData.append('file', file)
+
+        // The API checks that the format matches the file extension.
+        const requestFormat = format === 'jpg' && file.name.toLowerCase().endsWith('.jpeg') ? 'jpeg' : format
+        if (requestFormat) {
+            formData.append('format', requestFormat)
+        }
+
+        const request = new XMLHttpRequest()
+        request.open('POST', '/api/compress')
+        request.upload.onprogress = (event) => {
+            if (event.lengthComputable) {
+                setUploadProgress(event.loaded / event.total)
             }
-
-            // Send file to API for compression
-            const response = await fetch('/api/compress', {
-                method: 'POST',
-                body: formData,
-            })
-
-            const data = await response.json()
-            setResult(data)
-        } catch (error) {
-            console.error('Error compressing file:', error)
-            setResult({
-                success: false,
-                message: 'An error occurred while compressing the file',
-            })
-        } finally {
+        }
+        request.onload = () => {
+            try {
+                setResult(JSON.parse(request.responseText))
+            } catch {
+                setResult({ success: false, message: 'The server sent an answer the page could not read. Try again.' })
+            }
             setIsLoading(false)
         }
+        request.onerror = () => {
+            console.error('Error compressing file: network error')
+            setResult({
+                success: false,
+                message: 'Could not reach the compression server. Check that it is running, then try again.',
+            })
+            setIsLoading(false)
+        }
+        request.send(formData)
     }
 
     return (
-        <main>
-            <Header />
+        <main className="flex min-h-[100dvh] flex-col">
+            <a href="#upload" className="sr-only z-50 rounded-full bg-ink text-[14px] text-paper focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:whitespace-nowrap focus:px-4 focus:py-3">
+                Skip to file upload
+            </a>
+            <Header isCompact={result !== null} />
 
-            <div className="max-w-3xl mx-auto px-4">
-                {!result && (
-                    <>
-                        <div className="text-center mb-8">
-                            <h2 className="text-3xl md:text-4xl font-bold mb-2">
-                                Compress Any File
-                            </h2>
-                            <p className="text-gray-600 dark:text-gray-300">
-                                Drop any file to compress it instantly
-                            </p>
-                        </div>
-
-                        <FormatSelector
-                            selected={format}
-                            onSelect={setFormat}
-                            disabled={isLoading}
+            <section id="upload" className="flex flex-1 items-center px-4 py-[clamp(12px,3vh,36px)] sm:px-6">
+                <div className="tool-panel animate-rise-in mx-auto w-full max-w-[880px] rounded-[14px] bg-surface p-5 [animation-delay:560ms] sm:p-[clamp(20px,3.5vh,32px)]">
+                    {result ? (
+                        <CompressionResult
+                            result={result}
+                            fileName={uploadingFile?.name}
+                            format={format}
+                            onReset={() => setResult(null)}
                         />
-
-                        <div className="mt-6">
+                    ) : (
+                        <div className="space-y-[clamp(16px,2.6vh,24px)]">
+                            <FormatSelector
+                                selected={format}
+                                onSelect={setFormat}
+                                disabled={isLoading}
+                            />
                             <FileUpload
                                 onFileSelect={handleCompression}
                                 isLoading={isLoading}
                                 format={format}
+                                uploadingFile={uploadingFile}
+                                uploadProgress={uploadProgress}
                             />
                         </div>
-                    </>
-                )}
-
-                {result && (
-                    <div className="mt-8">
-                        <CompressionResult
-                            result={result}
-                            format={format}
-                            onReset={() => setResult(null)}
-                        />
-                    </div>
-                )}
-            </div>
+                    )}
+                </div>
+            </section>
 
             <Footer />
         </main>
     )
-} 
+}
