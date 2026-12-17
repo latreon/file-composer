@@ -1,21 +1,10 @@
 export default function Footer() {
     return (
-        <footer className="mt-12 py-6 border-t border-gray-200 dark:border-gray-800">
-            <div className="text-center text-gray-500 dark:text-gray-400 text-sm">
-                <p>
-                    &copy; {new Date().getFullYear()} File Compressor - Built with Go and Next.js
-                </p>
-                <p className="mt-1">
-                    <a
-                        href="https://github.com/latreon/file-compressor"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-primary hover:underline"
-                    >
-                        View on GitHub
-                    </a>
-                </p>
+        <footer className="mx-auto w-full max-w-[928px] px-5 pb-[clamp(10px,2.2vh,24px)] sm:px-6">
+            <div className="flex flex-col items-center gap-1 border-t border-[rgb(var(--painting-ink)/0.18)] pt-[clamp(10px,1.8vh,16px)] text-[13px] text-[rgb(var(--painting-ink)/0.78)] sm:flex-row sm:justify-between">
+                <p>&copy; {new Date().getFullYear()} File Compressor</p>
+                <p>Built with Go and Next.js</p>
             </div>
         </footer>
     )
-} 
+}

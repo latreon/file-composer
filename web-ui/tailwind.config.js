@@ -8,15 +8,22 @@ module.exports = {
     theme: {
         extend: {
             colors: {
-                primary: '#3B82F6',
-                secondary: '#10B981',
-                dark: '#1F2937',
-                light: '#F9FAFB',
+                paper: 'rgb(var(--paper) / <alpha-value>)',
+                surface: 'rgb(var(--surface) / <alpha-value>)',
+                ink: 'rgb(var(--ink) / <alpha-value>)',
+                muted: 'rgb(var(--muted) / <alpha-value>)',
+                line: 'rgb(var(--line) / <alpha-value>)',
+                accent: 'rgb(var(--accent) / <alpha-value>)',
+                danger: 'rgb(var(--danger) / <alpha-value>)',
             },
-            animation: {
-                'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+            fontFamily: {
+                sans: ['var(--font-sans)', 'system-ui', 'sans-serif'],
+                mono: ['var(--font-mono)', 'ui-monospace', 'monospace'],
+            },
+            transitionTimingFunction: {
+                'out-expo': 'cubic-bezier(0.16, 1, 0.3, 1)',
             },
         },
     },
     plugins: [],
-} 
+}

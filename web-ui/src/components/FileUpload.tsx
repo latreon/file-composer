@@ -1,99 +1,125 @@
 import { useCallback, useState } from 'react'
-import { useDropzone } from 'react-dropzone'
-import { FiUpload, FiFile } from 'react-icons/fi'
-import { motion } from 'framer-motion'
+import { FileRejection, useDropzone } from 'react-dropzone'
+import { FiUpload } from 'react-icons/fi'
+import { formatBytes } from '@/utils/formatBytes'
+
+const maxUploadSize = 100 * 1024 * 1024
+
+const requiredExtensions: Record<string, string[]> = {
+    pdf: ['.pdf'],
+    png: ['.png'],
+    jpg: ['.jpg', '.jpeg'],
+}
+
+const acceptedTypes: Record<string, Record<string, string[]>> = {
+    pdf: { 'application/pdf': ['.pdf'] },
+    png: { 'image/png': ['.png'] },
+    jpg: { 'image/jpeg': ['.jpg', '.jpeg'] },
+}
 
 interface FileUploadProps {
     onFileSelect: (file: File) => void
     isLoading: boolean
     format: string
+    uploadingFile: File | null
+    uploadProgress: number
 }
 
-export default function FileUpload({ onFileSelect, isLoading, format }: FileUploadProps) {
-    const [fileHover, setFileHover] = useState(false)
-    const [selectedFile, setSelectedFile] = useState<File | null>(null)
+export default function FileUpload({ onFileSelect, isLoading, format, uploadingFile, uploadProgress }: FileUploadProps) {
+    const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
     const onDrop = useCallback(
-        (acceptedFiles: File[]) => {
-            const file = acceptedFiles[0]
-            if (file) {
-                // Check if format is PDF and file is not a PDF
-                if (format === 'pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
-                    alert('Please select a PDF file for PDF compression')
-                    return
-                }
-                setSelectedFile(file)
-                onFileSelect(file)
+        (acceptedFiles: File[], fileRejections: FileRejection[]) => {
+            const rejectedFile = fileRejections[0]?.file
+            if (rejectedFile && rejectedFile.size > maxUploadSize) {
+                setErrorMessage(`${rejectedFile.name} is ${formatBytes(rejectedFile.size)}. The limit is 100 MB.`)
+                return
             }
+
+            const file = acceptedFiles[0] ?? rejectedFile
+            if (!file) {
+                return
+            }
+
+            const extensions = requiredExtensions[format]
+            if (extensions && !extensions.some((extension) => file.name.toLowerCase().endsWith(extension))) {
+                setErrorMessage(`${format.toUpperCase()} compression needs a ${extensions.join(' or ')} file. Pick another file or switch to Auto.`)
+                return
+            }
+
+            setErrorMessage(null)
+            onFileSelect(file)
         },
         [onFileSelect, format]
     )
 
-    const { getRootProps, getInputProps, isDragActive } = useDropzone({
+    const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
         onDrop,
         disabled: isLoading,
         multiple: false,
-        accept: format === 'pdf' ? { 'application/pdf': ['.pdf'] } : undefined
+        maxSize: maxUploadSize,
+        noClick: true,
+        accept: acceptedTypes[format],
     })
 
+    if (isLoading && uploadingFile) {
+        const isUploading = uploadProgress < 1
+
+        return (
+            <div className="rounded-lg bg-paper/70 px-6 py-10 ring-1 ring-inset ring-line/10 sm:px-10" aria-live="polite">
+                <div className="flex items-baseline justify-between gap-4">
+                    <p className="truncate text-[16px] font-medium">{uploadingFile.name}</p>
+                    <p className="shrink-0 font-mono text-[13px] tabular-nums text-muted">{formatBytes(uploadingFile.size)}</p>
+                </div>
+                <div className="relative mt-5 h-[3px] overflow-hidden rounded-full bg-line/10">
+                    {isUploading ? (
+                        <div
+                            className="h-full origin-left rounded-full bg-accent transition-transform duration-200 ease-out"
+                            style={{ transform: `scaleX(${uploadProgress})` }}
+                        />
+                    ) : (
+                        <div className="animate-compressing-sweep h-full w-2/5 rounded-full bg-accent" />
+                    )}
+                </div>
+                <p className="mt-3 text-[14px] text-muted">
+                    {isUploading
+                        ? `Uploading ${Math.round(uploadProgress * 100)}%`
+                        : format === 'pdf' ? 'Optimizing PDF…' : 'Compressing your file…'}
+                </p>
+            </div>
+        )
+    }
+
     return (
-        <div
-            className={`card border-2 border-dashed transition-all ${isDragActive || fileHover
-                ? 'border-primary bg-primary bg-opacity-5'
-                : 'border-gray-300 dark:border-gray-700'
-                }`}
-        >
+        <div>
+            {errorMessage && (
+                <p role="alert" className="mb-3 rounded-lg bg-danger/10 px-4 py-3 text-[14px] text-danger">
+                    {errorMessage}
+                </p>
+            )}
             <div
                 {...getRootProps()}
-                className="p-8 text-center cursor-pointer"
-                onMouseEnter={() => setFileHover(true)}
-                onMouseLeave={() => setFileHover(false)}
+                className={`group flex flex-col items-center rounded-lg border-[1.5px] border-dashed px-6 py-[clamp(18px,3.4vh,40px)] text-center transition-[background-color,border-color] duration-200 ${isDragActive
+                    ? 'border-accent bg-accent/[0.07]'
+                    : 'border-line/20 bg-paper/50 hover:border-line/35'
+                    }`}
             >
                 <input {...getInputProps()} />
-
-                {isLoading ? (
-                    <div className="py-10 flex flex-col items-center">
-                        <div className="w-16 h-16 border-4 border-primary border-t-transparent rounded-full animate-spin mb-4"></div>
-                        <p className="text-gray-600 dark:text-gray-300">
-                            {format === 'pdf' ? 'Optimizing PDF...' : 'Compressing your file...'}
-                        </p>
-                    </div>
-                ) : (
-                    <div className="py-10">
-                        <motion.div
-                            initial={{ scale: 1 }}
-                            animate={{ scale: isDragActive ? 1.1 : 1 }}
-                            transition={{ duration: 0.3 }}
-                            className="flex justify-center mb-4"
-                        >
-                            {isDragActive ? (
-                                <FiUpload className="w-16 h-16 text-primary" />
-                            ) : (
-                                <FiFile className="w-16 h-16 text-gray-400 dark:text-gray-500" />
-                            )}
-                        </motion.div>
-
-                        <div className="space-y-2">
-                            <p className="text-lg font-medium">
-                                {isDragActive
-                                    ? `Drop your ${format === 'pdf' ? 'PDF' : 'file'} here`
-                                    : selectedFile
-                                        ? `${selectedFile.name} selected`
-                                        : `Drag & drop your ${format === 'pdf' ? 'PDF' : 'file'} here`}
-                            </p>
-                            <p className="text-sm text-gray-500 dark:text-gray-400">
-                                {selectedFile ? 'Click to select a different file' : 'or click to browse'}
-                            </p>
-                            <p className="text-xs text-gray-400 dark:text-gray-500 mt-2">
-                                {format === 'pdf' ? 'PDF files only' : 'Any file type supported'} • Max size: 100MB
-                            </p>
-                            <p className="text-xs font-medium text-primary mt-1">
-                                {format === 'pdf' ? 'Will be optimized as PDF' : `Will be compressed as .${format.toLowerCase()}`}
-                            </p>
-                        </div>
-                    </div>
-                )}
+                <FiUpload
+                    aria-hidden
+                    className={`h-7 w-7 stroke-[1.5] transition-transform duration-300 ease-out-expo ${isDragActive ? '-translate-y-1 text-accent' : 'text-muted'}`}
+                />
+                <p className="mt-[clamp(10px,1.6vh,16px)] text-[20px] font-medium tracking-[-0.01em]">
+                    {isDragActive ? 'Release to compress' : 'Drag & drop your file here'}
+                </p>
+                <button type="button" onClick={open} className="button-primary mt-[clamp(12px,2vh,20px)]">
+                    Choose a file
+                </button>
+                <p className="mt-[clamp(12px,2vh,20px)] text-[13px] text-muted">
+                    {requiredExtensions[format] ? `${format.toUpperCase()} files only` : 'Any file type supported'} · Max size: 100 MB ·{' '}
+                    {format ? `Will be compressed as .${format}` : 'Keeps its original format'}
+                </p>
             </div>
         </div>
     )
-} 
+}
