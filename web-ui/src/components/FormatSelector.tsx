@@ -29,6 +29,11 @@ const formatInfo: Record<string, { name: string; description: string; icon?: str
         name: 'ZIP',
         description: 'Good balance of compression ratio and compatibility',
         icon: '📦'
+    },
+    'tar.zst': {
+        name: 'TAR.ZST',
+        description: 'Smallest files, needs the zstd tool to open',
+        icon: '🗜️'
     }
 }
 

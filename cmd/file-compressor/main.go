@@ -69,5 +69,5 @@ func printUsage() {
 	fmt.Println("  file-compressor compress <source> <destination> [format]")
 	fmt.Println("  file-compressor extract <source> <destination>")
 	fmt.Println()
-	fmt.Println("Supported formats: zip, pdf, png, jpg, jpeg")
+	fmt.Println("Supported formats: zip, tar.zst, pdf, png, jpg, jpeg")
 }
