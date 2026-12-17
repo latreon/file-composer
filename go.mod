@@ -1,10 +1,11 @@
 module github.com/latreon/file-compressor
 
-go 1.24.0
+go 1.25
 
 require (
 	fyne.io/fyne/v2 v2.5.5
 	github.com/gorilla/mux v1.8.1
+	github.com/klauspost/compress v1.21.0
 	github.com/pdfcpu/pdfcpu v0.5.0
 	github.com/rs/cors v1.11.1
 	golang.org/x/image v0.18.0
