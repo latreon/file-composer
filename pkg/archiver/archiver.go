@@ -1,8 +1,10 @@
 package archiver
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -10,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/latreon/file-compressor/pkg/utils"
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
@@ -45,6 +49,8 @@ func Compress(sourcePath, destPath, format string) error {
 		return compressJPEG(sourcePath, destPath)
 	case "zip":
 		return compressZip(sourcePath, destPath, info.IsDir())
+	case "tar.zst":
+		return compressTarZst(sourcePath, destPath, info.IsDir(), nil)
 	// TODO: Implement other formats (tar, gz, bz2, xz, 7z)
 	default:
 		return fmt.Errorf("unsupported compression format: %s", format)
@@ -100,6 +106,8 @@ func CompressWithProgress(sourcePath, destPath, format string, progressTracker *
 		return compressJPEG(sourcePath, destPath)
 	case "zip":
 		return compressZipWithProgress(sourcePath, destPath, info.IsDir(), progressTracker)
+	case "tar.zst":
+		return compressTarZst(sourcePath, destPath, info.IsDir(), progressTracker)
 	// TODO: Implement other formats (tar, gz, bz2, xz, 7z)
 	default:
 		return fmt.Errorf("unsupported compression format: %s", format)
@@ -170,7 +178,12 @@ func compressPNG(sourcePath, destPath string) error {
 	if err := encoder.Encode(dstFile, img); err != nil {
 		return fmt.Errorf("failed to encode PNG: %w", err)
 	}
+	if err := dstFile.Close(); err != nil {
+		return err
+	}
 
+	optimizedPath := destPath + ".optimized"
+	keepIfSmaller(destPath, optimizedPath, exec.Command("oxipng", "-o", "4", "--strip", "safe", "-q", "--out", optimizedPath, destPath))
 	return nil
 }
 
@@ -237,8 +250,27 @@ func compressJPEG(sourcePath, destPath string) error {
 	if err := jpeg.Encode(dstFile, img, &options); err != nil {
 		return fmt.Errorf("failed to encode JPEG: %w", err)
 	}
+	if err := dstFile.Close(); err != nil {
+		return err
+	}
 
+	optimizedPath := destPath + ".optimized"
+	keepIfSmaller(destPath, optimizedPath, exec.Command("jpegtran", "-copy", "none", "-optimize", "-progressive", "-outfile", optimizedPath, destPath))
 	return nil
+}
+
+// keepIfSmaller runs a lossless image optimizer and keeps its output only when it is smaller.
+// A missing tool leaves the image as it is, the same as the Ghostscript step for PDFs.
+func keepIfSmaller(imagePath, optimizedPath string, optimizer *exec.Cmd) {
+	defer os.Remove(optimizedPath)
+	if optimizer.Run() != nil {
+		return
+	}
+	originalInfo, originalErr := os.Stat(imagePath)
+	optimizedInfo, optimizedErr := os.Stat(optimizedPath)
+	if originalErr == nil && optimizedErr == nil && optimizedInfo.Size() > 0 && optimizedInfo.Size() < originalInfo.Size() {
+		os.Rename(optimizedPath, imagePath)
+	}
 }
 
 // compressPDF compresses a PDF file with extreme compression
@@ -348,133 +380,275 @@ func compressPDF(sourcePath, destPath string) error {
 
 // compressZip compresses files or directories into a ZIP archive
 func compressZip(sourcePath, destPath string, isDir bool) error {
-	// Create the ZIP file
+	files, err := listSourceFiles(sourcePath, isDir)
+	if err != nil {
+		return fmt.Errorf("error walking directory: %w", err)
+	}
+
 	zipFile, err := os.Create(destPath)
 	if err != nil {
 		return fmt.Errorf("failed to create ZIP file: %w", err)
 	}
 	defer zipFile.Close()
 
-	// Create a new ZIP writer with best compression
-	zipWriter := zip.NewWriter(zipFile)
-	
-	// Set the default compression level to the best possible compression
-	zipWriter.RegisterCompressor(zip.Deflate, func(out io.Writer) (io.WriteCloser, error) {
-		return utils.NewMaxCompressionWriter(out), nil
-	})
-	
-	defer zipWriter.Close()
-
-	// Use a larger buffer for better compression
-	buffer := make([]byte, 4*1024*1024) // 4MB buffer
-
-	// Walk through the source path
-	err = filepath.Walk(sourcePath, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-
-		// Skip directories
-		if info.IsDir() {
-			return nil
-		}
-
-		// Create a new file in the ZIP archive
-		relPath, err := filepath.Rel(sourcePath, path)
-		if err != nil {
-			return err
-		}
-
-		// Create file header with best compression
-		header, err := zip.FileInfoHeader(info)
-		if err != nil {
-			return err
-		}
-		header.Method = zip.Deflate
-		header.Name = relPath
-
-		zipFile, err := zipWriter.CreateHeader(header)
-		if err != nil {
-			return err
-		}
-
-		// Open the source file
-		srcFile, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer srcFile.Close()
-
-		// Copy the file contents to the ZIP archive using our buffer
-		_, err = io.CopyBuffer(zipFile, srcFile, buffer)
+	if err := writeZip(zipFile, files); err != nil {
 		return err
-	})
-
-	return err
+	}
+	return zipFile.Close()
 }
 
 // compressZipWithProgress compresses files using the ZIP format with progress reporting
 func compressZipWithProgress(sourcePath, destPath string, isDir bool, progressTracker *ProgressTracker) error {
-	// Create the destination file
+	files, err := listSourceFiles(sourcePath, isDir)
+	if err != nil {
+		return fmt.Errorf("error walking directory: %w", err)
+	}
+
 	dest, err := os.Create(destPath)
 	if err != nil {
 		return fmt.Errorf("failed to create destination file: %w", err)
 	}
 	defer dest.Close()
 
-	// Create a progress writer
-	progressWriter := NewProgressWriter(dest, progressTracker)
+	if err := writeZip(NewProgressWriter(dest, progressTracker), files); err != nil {
+		return err
+	}
+	if err := dest.Close(); err != nil {
+		return err
+	}
 
-	// Create a new zip writer with progress tracking
-	zipWriter := zip.NewWriter(progressWriter)
-	
-	// Set the default compression level to the best possible compression
-	zipWriter.RegisterCompressor(zip.Deflate, func(out io.Writer) (io.WriteCloser, error) {
-		return utils.NewMaxCompressionWriter(out), nil
-	})
-	
-	defer zipWriter.Close()
+	progressTracker.SetComplete()
+	return nil
+}
 
-	// Use a larger buffer for better compression
-	buffer := make([]byte, 4*1024*1024) // 4MB buffer
+type sourceFile struct {
+	path string
+	name string
+	info os.FileInfo
+}
 
-	if isDir {
-		// Walk through all files in the directory
-		err = filepath.Walk(sourcePath, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
+// listSourceFiles returns every regular file to archive, named relative to sourcePath.
+func listSourceFiles(sourcePath string, isDir bool) ([]sourceFile, error) {
+	if !isDir {
+		info, err := os.Stat(sourcePath)
+		if err != nil {
+			return nil, err
+		}
+		return []sourceFile{{path: sourcePath, name: filepath.Base(sourcePath), info: info}}, nil
+	}
+
+	var files []sourceFile
+	err := filepath.Walk(sourcePath, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		// Archives store the target of a symlink, the same as opening the path does.
+		if info.Mode()&os.ModeSymlink != 0 {
+			if info, err = os.Stat(path); err != nil {
 				return err
 			}
-
-			// Skip directories themselves
-			if info.IsDir() {
-				return nil
-			}
-
-			// Create a relative path as zip header name
-			relPath, err := filepath.Rel(sourcePath, path)
-			if err != nil {
-				return fmt.Errorf("failed to get relative path: %w", err)
-			}
-
-			return addFileToZipWithBuffer(zipWriter, path, relPath, buffer)
-		})
-
-		if err != nil {
-			return fmt.Errorf("error walking directory: %w", err)
 		}
-	} else {
-		// Single file compression
-		// Use the filename as the zip header name
-		filename := filepath.Base(sourcePath)
-		err = addFileToZipWithBuffer(zipWriter, sourcePath, filename, buffer)
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		relPath, err := filepath.Rel(sourcePath, path)
 		if err != nil {
-			return fmt.Errorf("failed to add file to zip: %w", err)
+			return err
+		}
+		files = append(files, sourceFile{path: path, name: filepath.ToSlash(relPath), info: info})
+		return nil
+	})
+	return files, err
+}
+
+// Compressing these again costs CPU time and saves almost nothing.
+var alreadyCompressedExtensions = map[string]bool{
+	".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".webp": true, ".heic": true, ".avif": true,
+	".mp3": true, ".aac": true, ".m4a": true, ".ogg": true, ".opus": true, ".flac": true,
+	".mp4": true, ".m4v": true, ".mov": true, ".mkv": true, ".webm": true, ".avi": true,
+	".zip": true, ".gz": true, ".tgz": true, ".bz2": true, ".xz": true, ".zst": true, ".7z": true, ".rar": true,
+	".docx": true, ".xlsx": true, ".pptx": true, ".jar": true, ".apk": true, ".woff2": true,
+}
+
+func isAlreadyCompressed(name string) bool {
+	return alreadyCompressedExtensions[strings.ToLower(filepath.Ext(name))]
+}
+
+type compressedEntry struct {
+	header  *zip.FileHeader
+	content []byte
+	err     error
+}
+
+// writeZip compresses small files on all CPU cores ahead of the writer and streams large files
+// through the parallel deflate writer, keeping the original file order.
+func writeZip(output io.Writer, files []sourceFile) error {
+	zipWriter := zip.NewWriter(output)
+	zipWriter.RegisterCompressor(zip.Deflate, func(out io.Writer) (io.WriteCloser, error) {
+		return utils.NewParallelDeflateWriter(out), nil
+	})
+
+	orderedEntries := make(chan chan compressedEntry, runtime.NumCPU()*4)
+	stopProducer := make(chan struct{})
+	defer close(stopProducer)
+	go func() {
+		defer close(orderedEntries)
+		for _, file := range files {
+			var entryChannel chan compressedEntry
+			if file.info.Size() < utils.CompressionChunkSize {
+				entryChannel = make(chan compressedEntry, 1)
+				go func(file sourceFile) { entryChannel <- compressSmallFile(file) }(file)
+			}
+			select {
+			case orderedEntries <- entryChannel:
+			case <-stopProducer:
+				return
+			}
+		}
+	}()
+
+	for _, file := range files {
+		entryChannel := <-orderedEntries
+		if entryChannel == nil {
+			if err := addLargeFileToZip(zipWriter, file); err != nil {
+				return err
+			}
+			continue
+		}
+		entry := <-entryChannel
+		if entry.err != nil {
+			return entry.err
+		}
+		entryWriter, err := zipWriter.CreateRaw(entry.header)
+		if err != nil {
+			return fmt.Errorf("failed to create zip header: %w", err)
+		}
+		if _, err := entryWriter.Write(entry.content); err != nil {
+			return fmt.Errorf("failed to write file to zip: %w", err)
 		}
 	}
 
-	// Mark progress as complete
-	progressTracker.SetComplete()
+	if err := zipWriter.Close(); err != nil {
+		return fmt.Errorf("failed to finish zip: %w", err)
+	}
+	return nil
+}
 
+// compressSmallFile reads and compresses one file in memory, keeping it uncompressed when that is smaller.
+func compressSmallFile(file sourceFile) compressedEntry {
+	content, err := os.ReadFile(file.path)
+	if err != nil {
+		return compressedEntry{err: fmt.Errorf("failed to open file %s: %w", file.path, err)}
+	}
+	header, err := zip.FileInfoHeader(file.info)
+	if err != nil {
+		return compressedEntry{err: fmt.Errorf("failed to create zip header: %w", err)}
+	}
+	header.Name = file.name
+	header.CRC32 = crc32.ChecksumIEEE(content)
+	header.UncompressedSize64 = uint64(len(content))
+	header.Method = zip.Store
+	if !isAlreadyCompressed(file.name) {
+		if compressed := utils.DeflateBytes(content); len(compressed) < len(content) {
+			header.Method = zip.Deflate
+			content = compressed
+		}
+	}
+	header.CompressedSize64 = uint64(len(content))
+	return compressedEntry{header: header, content: content}
+}
+
+func addLargeFileToZip(zipWriter *zip.Writer, file sourceFile) error {
+	header, err := zip.FileInfoHeader(file.info)
+	if err != nil {
+		return fmt.Errorf("failed to create zip header: %w", err)
+	}
+	header.Name = file.name
+	header.Method = zip.Deflate
+	if isAlreadyCompressed(file.name) {
+		header.Method = zip.Store
+	}
+
+	entryWriter, err := zipWriter.CreateHeader(header)
+	if err != nil {
+		return fmt.Errorf("failed to create zip header: %w", err)
+	}
+	source, err := os.Open(file.path)
+	if err != nil {
+		return fmt.Errorf("failed to open file %s: %w", file.path, err)
+	}
+	defer source.Close()
+	if _, err := io.Copy(entryWriter, source); err != nil {
+		return fmt.Errorf("failed to write file to zip: %w", err)
+	}
+	return nil
+}
+
+// compressTarZst packs all files into one zstd stream, which finds repeated content across files.
+func compressTarZst(sourcePath, destPath string, isDir bool, progressTracker *ProgressTracker) error {
+	files, err := listSourceFiles(sourcePath, isDir)
+	if err != nil {
+		return fmt.Errorf("error walking directory: %w", err)
+	}
+
+	dest, err := os.Create(destPath)
+	if err != nil {
+		return fmt.Errorf("failed to create destination file: %w", err)
+	}
+	defer dest.Close()
+
+	var output io.Writer = dest
+	if progressTracker != nil {
+		output = NewProgressWriter(dest, progressTracker)
+	}
+	// A 64 MB window stays within the default limit of the zstd command line tool.
+	encoder, err := zstd.NewWriter(output, zstd.WithEncoderLevel(zstd.SpeedBestCompression), zstd.WithWindowSize(64<<20))
+	if err != nil {
+		return fmt.Errorf("failed to create zstd encoder: %w", err)
+	}
+	tarWriter := tar.NewWriter(encoder)
+
+	for _, file := range files {
+		if err := addFileToTar(tarWriter, file); err != nil {
+			encoder.Close()
+			return err
+		}
+	}
+	if err := tarWriter.Close(); err != nil {
+		return fmt.Errorf("failed to finish tar: %w", err)
+	}
+	if err := encoder.Close(); err != nil {
+		return fmt.Errorf("failed to finish zstd stream: %w", err)
+	}
+	if err := dest.Close(); err != nil {
+		return err
+	}
+
+	if progressTracker != nil {
+		progressTracker.SetComplete()
+	}
+	return nil
+}
+
+func addFileToTar(tarWriter *tar.Writer, file sourceFile) error {
+	header, err := tar.FileInfoHeader(file.info, "")
+	if err != nil {
+		return fmt.Errorf("failed to create tar header: %w", err)
+	}
+	header.Name = file.name
+
+	source, err := os.Open(file.path)
+	if err != nil {
+		return fmt.Errorf("failed to open file %s: %w", file.path, err)
+	}
+	defer source.Close()
+
+	if err := tarWriter.WriteHeader(header); err != nil {
+		return fmt.Errorf("failed to write tar header: %w", err)
+	}
+	if _, err := io.Copy(tarWriter, source); err != nil {
+		return fmt.Errorf("failed to write file to tar: %w", err)
+	}
 	return nil
 }
 
@@ -516,45 +690,6 @@ func addFileToZip(zipWriter *zip.Writer, filePath, zipPath string) error {
 	return nil
 }
 
-// addFileToZipWithBuffer adds a file to the zip archive using a buffer
-func addFileToZipWithBuffer(zipWriter *zip.Writer, filePath, zipPath string, buffer []byte) error {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return fmt.Errorf("failed to open file %s: %w", filePath, err)
-	}
-	defer file.Close()
-
-	// Get file info for header
-	info, err := file.Stat()
-	if err != nil {
-		return fmt.Errorf("failed to get file info: %w", err)
-	}
-
-	// Create zip header
-	header, err := zip.FileInfoHeader(info)
-	if err != nil {
-		return fmt.Errorf("failed to create zip header: %w", err)
-	}
-
-	// Use the provided zip path for the header name
-	header.Name = zipPath
-	// Use best compression
-	header.Method = zip.Deflate
-
-	writer, err := zipWriter.CreateHeader(header)
-	if err != nil {
-		return fmt.Errorf("failed to create zip header: %w", err)
-	}
-
-	// Copy contents with progress tracking
-	_, err = io.CopyBuffer(writer, file, buffer)
-	if err != nil {
-		return fmt.Errorf("failed to write file to zip: %w", err)
-	}
-
-	return nil
-}
-
 // Extract extracts the archive at sourcePath to destPath
 func Extract(sourcePath, destPath string) error {
 	// Create destination directory if it doesn't exist
@@ -567,6 +702,8 @@ func Extract(sourcePath, destPath string) error {
 	switch ext {
 	case ".zip":
 		return extractZip(sourcePath, destPath)
+	case ".zst":
+		return extractTarZst(sourcePath, destPath, nil)
 	// TODO: Implement other formats (tar, gz, bz2, xz, 7z)
 	default:
 		return fmt.Errorf("unsupported archive format: %s", ext)
@@ -684,6 +821,8 @@ func ExtractWithProgress(sourcePath, destPath string, progressTracker *ProgressT
 	switch ext {
 	case ".zip":
 		return extractZipWithProgress(sourcePath, destPath, progressTracker)
+	case ".zst":
+		return extractTarZst(sourcePath, destPath, progressTracker)
 	// TODO: Implement other formats (tar, gz, bz2, xz, 7z)
 	default:
 		return fmt.Errorf("unsupported archive format: %s", ext)
@@ -788,4 +927,87 @@ func extractZipFileWithProgressTracker(file *zip.File, destPath string, progress
 	}
 
 	return nil
+}
+
+type progressReader struct {
+	reader          io.Reader
+	progressTracker *ProgressTracker
+}
+
+func (progress *progressReader) Read(buffer []byte) (int, error) {
+	bytesRead, err := progress.reader.Read(buffer)
+	progress.progressTracker.AddProgress(int64(bytesRead))
+	return bytesRead, err
+}
+
+// extractTarZst extracts a .tar.zst archive, reporting progress as compressed bytes read.
+func extractTarZst(sourcePath, destPath string, progressTracker *ProgressTracker) error {
+	source, err := os.Open(sourcePath)
+	if err != nil {
+		return fmt.Errorf("failed to open archive: %w", err)
+	}
+	defer source.Close()
+
+	var input io.Reader = source
+	if progressTracker != nil {
+		info, err := source.Stat()
+		if err != nil {
+			return fmt.Errorf("failed to get file info: %w", err)
+		}
+		progressTracker.SetTotalSize(info.Size())
+		input = &progressReader{reader: source, progressTracker: progressTracker}
+	}
+
+	decoder, err := zstd.NewReader(input)
+	if err != nil {
+		return fmt.Errorf("failed to open zstd stream: %w", err)
+	}
+	defer decoder.Close()
+
+	tarReader := tar.NewReader(decoder)
+	for {
+		header, err := tarReader.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("failed to read from archive: %w", err)
+		}
+
+		filePath := filepath.Join(destPath, header.Name)
+		if !strings.HasPrefix(filePath, filepath.Clean(destPath)+string(os.PathSeparator)) {
+			return fmt.Errorf("illegal file path: %s", filePath)
+		}
+
+		switch header.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(filePath, 0755); err != nil {
+				return fmt.Errorf("failed to create directory: %w", err)
+			}
+		case tar.TypeReg:
+			if err := extractTarFile(tarReader, filePath, header.FileInfo().Mode()); err != nil {
+				return err
+			}
+		}
+	}
+
+	if progressTracker != nil {
+		progressTracker.SetComplete()
+	}
+	return nil
+}
+
+func extractTarFile(tarReader *tar.Reader, filePath string, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+		return fmt.Errorf("failed to create directory structure: %w", err)
+	}
+	outFile, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
+	if err != nil {
+		return fmt.Errorf("failed to create file: %w", err)
+	}
+	defer outFile.Close()
+	if _, err := io.Copy(outFile, tarReader); err != nil {
+		return fmt.Errorf("failed to write to file: %w", err)
+	}
+	return outFile.Close()
 }

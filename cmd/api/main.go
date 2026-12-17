@@ -155,7 +155,7 @@ func removeOldFiles(dir string) {
 
 // handleGetFormats returns the supported compression formats
 func handleGetFormats(w http.ResponseWriter, r *http.Request) {
-	formats := []string{"pdf", "zip", "png", "jpg", "jpeg"}
+	formats := []string{"pdf", "zip", "tar.zst", "png", "jpg", "jpeg"}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -170,26 +170,54 @@ func handleCompressFile(w http.ResponseWriter, r *http.Request) {
 
 	// Enforce size limit
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
-	if err := r.ParseMultipartForm(maxUploadSize); err != nil {
+	multipartReader, err := r.MultipartReader()
+	if err != nil {
 		log.Printf("Error parsing multipart form: %v", err)
 		respondWithError(w, http.StatusBadRequest, fmt.Sprintf("File too large or invalid form: %v", err))
 		return
 	}
 
-	// Get the file from the request
-	file, handler, err := r.FormFile("file")
-	if err != nil {
-		log.Printf("Error retrieving file: %v", err)
-		respondWithError(w, http.StatusBadRequest, fmt.Sprintf("Error retrieving the file: %v", err))
+	// Stream the upload straight to disk instead of buffering it in memory first
+	timestamp := time.Now().UnixNano()
+	var uploadPath, uploadFilename, format string
+	var inputSize int64
+	for {
+		part, err := multipartReader.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			log.Printf("Error parsing multipart form: %v", err)
+			respondWithError(w, http.StatusBadRequest, fmt.Sprintf("File too large or invalid form: %v", err))
+			return
+		}
+
+		switch part.FormName() {
+		case "file":
+			uploadFilename = part.FileName()
+			uploadPath = filepath.Join(uploadDir, fmt.Sprintf("%d_%s", timestamp, uploadFilename))
+			inputSize, err = saveUpload(uploadPath, part)
+			if err != nil {
+				os.Remove(uploadPath)
+				log.Printf("Error saving uploaded file: %v", err)
+				respondWithError(w, http.StatusBadRequest, fmt.Sprintf("Error saving the file: %v", err))
+				return
+			}
+		case "format":
+			formatValue, _ := io.ReadAll(io.LimitReader(part, 32))
+			format = string(formatValue)
+		}
+	}
+
+	if uploadPath == "" {
+		respondWithError(w, http.StatusBadRequest, "Error retrieving the file: no file uploaded")
 		return
 	}
-	defer file.Close()
 
 	// Get compression format from form, if not specified, determine from file type
-	format := r.FormValue("format")
 	if format == "" {
 		// If no format specified (auto-select), use the original file extension
-		ext := strings.ToLower(filepath.Ext(handler.Filename))
+		ext := strings.ToLower(filepath.Ext(uploadFilename))
 		if ext != "" {
 			format = ext[1:] // Remove the dot from extension
 		} else {
@@ -200,52 +228,22 @@ func handleCompressFile(w http.ResponseWriter, r *http.Request) {
 	log.Printf("Using compression format: %s", format)
 
 	// Check if the file is a PDF when PDF compression is selected
-	if format == "pdf" && !strings.HasSuffix(strings.ToLower(handler.Filename), ".pdf") {
+	if format == "pdf" && !strings.HasSuffix(strings.ToLower(uploadFilename), ".pdf") {
 		respondWithError(w, http.StatusBadRequest, "PDF compression can only be used with PDF files")
 		return
 	}
 
 	// Check if the file is an image when image compression is selected
-	if (format == "png" || format == "jpg" || format == "jpeg") && 
-	   !strings.HasSuffix(strings.ToLower(handler.Filename), "."+format) {
+	if (format == "png" || format == "jpg" || format == "jpeg") &&
+		!strings.HasSuffix(strings.ToLower(uploadFilename), "."+format) {
 		respondWithError(w, http.StatusBadRequest, fmt.Sprintf("%s compression can only be used with %s files", format, format))
 		return
 	}
 
-	log.Printf("Received file: %s (%d bytes)", handler.Filename, handler.Size)
-
-	// Generate secure uploaded filename (using timestamp to avoid collisions)
-	timestamp := time.Now().UnixNano()
-	uploadPath := filepath.Join(uploadDir, fmt.Sprintf("%d_%s", timestamp, handler.Filename))
-
-	// Save the uploaded file
-	outFile, err := os.Create(uploadPath)
-	if err != nil {
-		log.Printf("Error creating temporary file: %v", err)
-		respondWithError(w, http.StatusInternalServerError, fmt.Sprintf("Error saving the file: %v", err))
-		return
-	}
-	defer outFile.Close()
-
-	// Copy the file to our local file
-	_, err = io.Copy(outFile, file)
-	if err != nil {
-		log.Printf("Error saving uploaded file: %v", err)
-		respondWithError(w, http.StatusInternalServerError, fmt.Sprintf("Error saving the file: %v", err))
-		return
-	}
-
-	// Get the original file size
-	fileInfo, err := os.Stat(uploadPath)
-	if err != nil {
-		log.Printf("Error reading file info: %v", err)
-		respondWithError(w, http.StatusInternalServerError, fmt.Sprintf("Error reading file info: %v", err))
-		return
-	}
-	inputSize := fileInfo.Size()
+	log.Printf("Received file: %s (%d bytes)", uploadFilename, inputSize)
 
 	// Generate output filename with "compressed" prefix
-	baseName := strings.TrimSuffix(handler.Filename, filepath.Ext(handler.Filename))
+	baseName := strings.TrimSuffix(uploadFilename, filepath.Ext(uploadFilename))
 	outputFilename := fmt.Sprintf("%d_%s_compressed.%s", timestamp, baseName, format)
 	outputPath := filepath.Join(compressedDir, outputFilename)
 
@@ -283,7 +281,7 @@ func handleCompressFile(w http.ResponseWriter, r *http.Request) {
 	outputSize := compressedInfo.Size()
 
 	log.Printf("Successfully compressed %s to %s. Original: %d bytes, Compressed: %d bytes",
-		handler.Filename, outputPath, inputSize, outputSize)
+		uploadFilename, outputPath, inputSize, outputSize)
 
 	// Create download link
 	downloadLink := fmt.Sprintf("/download/%s", outputFilename)
@@ -298,6 +296,21 @@ func handleCompressFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	json.NewEncoder(w).Encode(resp)
+}
+
+// saveUpload writes an uploaded file part to disk and returns its size
+func saveUpload(uploadPath string, source io.Reader) (int64, error) {
+	outFile, err := os.Create(uploadPath)
+	if err != nil {
+		return 0, err
+	}
+	defer outFile.Close()
+
+	size, err := io.Copy(outFile, source)
+	if err != nil {
+		return size, err
+	}
+	return size, outFile.Close()
 }
 
 // handleDownload serves a compressed file for download

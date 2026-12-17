@@ -9,11 +9,15 @@ import (
 	"github.com/klauspost/compress/flate"
 )
 
-const compressionChunkSize = 1 << 20
+// CompressionChunkSize is the amount of data each CPU core compresses at a time.
+const CompressionChunkSize = 1 << 20
+
+// Level 7 output is 2% bigger than level 9 but needs a third of the CPU time.
+const deflateLevel = 7
 
 var flateWriterPool = sync.Pool{
 	New: func() interface{} {
-		flateWriter, _ := flate.NewWriter(io.Discard, flate.BestCompression)
+		flateWriter, _ := flate.NewWriter(io.Discard, deflateLevel)
 		return flateWriter
 	},
 }
@@ -26,9 +30,9 @@ type parallelFlateWriter struct {
 	writeError   error
 }
 
-// NewMaxCompressionWriter returns a WriteCloser that compresses 1 MB chunks on all CPU cores at maximum level.
-// Each chunk ends on a byte boundary, so the joined output is one valid deflate stream.
-func NewMaxCompressionWriter(output io.Writer) io.WriteCloser {
+// NewParallelDeflateWriter returns a WriteCloser that compresses 1 MB chunks on all CPU cores.
+// Each chunk ends on a byte boundary, which makes the joined output one valid deflate stream.
+func NewParallelDeflateWriter(output io.Writer) io.WriteCloser {
 	writer := &parallelFlateWriter{
 		output:       output,
 		orderedQueue: make(chan chan []byte, runtime.NumCPU()),
@@ -68,10 +72,10 @@ func (writer *parallelFlateWriter) compressChunk(chunk []byte, isFinal bool) {
 
 func (writer *parallelFlateWriter) Write(data []byte) (int, error) {
 	writer.pendingData = append(writer.pendingData, data...)
-	for len(writer.pendingData) >= compressionChunkSize {
-		chunk := make([]byte, compressionChunkSize)
+	for len(writer.pendingData) >= CompressionChunkSize {
+		chunk := make([]byte, CompressionChunkSize)
 		copy(chunk, writer.pendingData)
-		writer.pendingData = writer.pendingData[compressionChunkSize:]
+		writer.pendingData = writer.pendingData[CompressionChunkSize:]
 		writer.compressChunk(chunk, false)
 	}
 	return len(data), nil
@@ -82,4 +86,15 @@ func (writer *parallelFlateWriter) Close() error {
 	close(writer.orderedQueue)
 	<-writer.writerDone
 	return writer.writeError
+}
+
+// DeflateBytes compresses a small file in one piece.
+func DeflateBytes(content []byte) []byte {
+	var compressed bytes.Buffer
+	flateWriter := flateWriterPool.Get().(*flate.Writer)
+	flateWriter.Reset(&compressed)
+	flateWriter.Write(content)
+	flateWriter.Close()
+	flateWriterPool.Put(flateWriter)
+	return compressed.Bytes()
 }
