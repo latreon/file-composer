@@ -3,7 +3,10 @@ package scan
 import (
 	"archive/zip"
 	"bytes"
+	"compress/zlib"
+	"encoding/ascii85"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -14,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,7 +30,8 @@ const (
 	maxPixels          = 50_000_000
 	maxZipEntries      = 20000
 	maxZipExpandedSize = 2 << 30
-	maxMarkerScanSize  = 32 << 20
+	maxStreamSize      = 64 << 20
+	maxScanBudget      = 512 << 20
 	headSize           = 512
 )
 
@@ -68,8 +73,11 @@ var (
 	// UTF-16 stream names inside old Office files: the VBA project, and the Workbook stream that can hold Excel 4 macros.
 	oleVBAMarker      = "_\x00v\x00b\x00a\x00_\x00p\x00r\x00o\x00j\x00e\x00c\x00t\x00"
 	oleWorkbookMarker = "w\x00o\x00r\x00k\x00b\x00o\x00o\x00k\x00"
+	peMarker          = "this program cannot be run in dos mode"
 	scriptMarkers     = []string{"<script", "<?php", "<iframe", "javascript:", "onerror=", "onload="}
-	svgMarkers        = []string{"<script", "javascript:", "<foreignobject", "onerror=", "onload=", "onclick="}
+	svgMarkers        = []string{"<foreignobject", "onclick="}
+	// Everything that is read inside a file, however deep, is searched for these.
+	contentMarkers = append(slices.Clone(scriptMarkers), peMarker, "file://")
 	// PDF names that start code, open other files or hide programs.
 	pdfActiveNames = toSet(
 		"javascript", "js", "launch", "embeddedfile", "embeddedfiles", "richmedia", "xfa",
@@ -79,6 +87,13 @@ var (
 	relationshipMarkers = []string{"relationships/attachedtemplate", "relationships/oleobject", "relationships/frame", "relationships/subdocument"}
 	// Parts of Office and ODF packages that hold macros or embedded objects.
 	packageFolderMarkers = []string{"basic/", "scripts/", "macrosheets/", "embeddings/", "activex/"}
+)
+
+var (
+	errUnscannableArchive = errors.New("this archive can't be scanned. Upload the files inside, or a ZIP, instead")
+	errTooManyEntries     = errors.New("this ZIP has too many files and is blocked")
+	errTooLarge           = errors.New("this file expands too much to scan completely")
+	errUnsupportedFilter  = errors.New("this PDF uses a data format that can't be scanned")
 )
 
 // Extension returns the lowercase extension and ignores trailing dots and spaces, which Windows drops.
@@ -123,10 +138,15 @@ func Check(path, filename string) error {
 		if err = checkMarkers(path, "this Office file contains macros and is blocked", false, oleVBAMarker); err == nil {
 			err = checkMarkers(path, "old Excel files can hide Excel 4 macros. Save it as .xlsx and upload that", false, oleWorkbookMarker)
 		}
+		if err == nil {
+			err = checkMarkers(path, "this Office file contains a script and is blocked", false, contentMarkers...)
+		}
 	case sniffedType == "text/html":
 		err = errors.New("web pages can run scripts and are blocked")
-	case strings.HasPrefix(sniffedType, "image/"), strings.HasPrefix(sniffedType, "text/"):
-		err = checkMarkers(path, "this file contains a script and is blocked", true, scriptMarkers...)
+	case strings.HasPrefix(sniffedType, "text/"):
+		err = checkMarkers(path, "this file contains a script and is blocked", true, contentMarkers...)
+	default:
+		err = checkMarkers(path, "this file contains a script or program and is blocked", false, contentMarkers...)
 	}
 	if err != nil {
 		return err
@@ -134,8 +154,6 @@ func Check(path, filename string) error {
 	// A ZIP can hide behind another file type, for example after an image or junk bytes.
 	return checkHiddenZip(path)
 }
-
-var errUnscannableArchive = errors.New("this archive can't be scanned. Upload the files inside, or a ZIP, instead")
 
 func checkPDF(path string) error {
 	file, err := os.Open(path)
@@ -148,12 +166,18 @@ func checkPDF(path string) error {
 	if err != nil {
 		return errors.New("this PDF is damaged, encrypted or can't be scanned")
 	}
+	budget := int64(maxScanBudget)
 	for _, entry := range context.Table {
 		if entry == nil || entry.Free || entry.Object == nil {
 			continue
 		}
-		if name := findActiveName(entry.Object); name != "" {
-			return fmt.Errorf("this PDF contains %s (JavaScript, launch actions or embedded files) and is blocked", name)
+		if reason := findActiveContent(entry.Object); reason != "" {
+			return errors.New(reason)
+		}
+		if stream, isStream := entry.Object.(types.StreamDict); isStream {
+			if err := checkPDFStream(stream, &budget); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -162,39 +186,181 @@ func checkPDF(path string) error {
 var nameEscape = regexp.MustCompile(`#[0-9A-Fa-f]{2}`)
 
 // isActiveName decodes names like /J#61vaScript the way PDF viewers do, then compares them.
-func isActiveName(name string) bool {
+func isActiveName(name string) (string, bool) {
 	decoded := nameEscape.ReplaceAllStringFunc(name, func(escape string) string {
 		value, _ := strconv.ParseUint(escape[1:], 16, 8)
 		return string([]byte{byte(value)})
 	})
-	return pdfActiveNames[strings.ToLower(decoded)]
+	lowered := strings.ToLower(decoded)
+	return lowered, pdfActiveNames[lowered]
 }
 
-func findActiveName(object types.Object) string {
+func activeNameReason(name string) string {
+	if strings.HasPrefix(name, "embeddedfile") {
+		return "this PDF has attached files, which can hide programs, and is blocked"
+	}
+	return fmt.Sprintf("this PDF contains /%s (JavaScript or an action that starts a program or opens files) and is blocked", name)
+}
+
+// findActiveContent walks every object and returns a reason when it holds an active name or a script in its text.
+func findActiveContent(object types.Object) string {
 	switch value := object.(type) {
 	case types.Name:
-		if isActiveName(string(value)) {
-			return "/" + string(value)
+		if decoded, isActive := isActiveName(string(value)); isActive {
+			return activeNameReason(decoded)
+		}
+	case types.StringLiteral:
+		return textReason(string(value))
+	case types.HexLiteral:
+		if decoded, err := hex.DecodeString(string(value)); err == nil {
+			return textReason(string(decoded))
 		}
 	case types.Dict:
 		for key, item := range value {
-			if isActiveName(key) {
-				return "/" + key
+			if decoded, isActive := isActiveName(key); isActive {
+				return activeNameReason(decoded)
 			}
-			if name := findActiveName(item); name != "" {
-				return name
+			if reason := findActiveContent(item); reason != "" {
+				return reason
 			}
 		}
 	case types.StreamDict:
-		return findActiveName(value.Dict)
+		return findActiveContent(value.Dict)
 	case types.Array:
 		for _, item := range value {
-			if name := findActiveName(item); name != "" {
-				return name
+			if reason := findActiveContent(item); reason != "" {
+				return reason
 			}
 		}
 	}
 	return ""
+}
+
+func textReason(text string) string {
+	lowered := strings.ReplaceAll(strings.ToLower(text), "\x00", "")
+	for _, marker := range contentMarkers {
+		if strings.Contains(lowered, marker) {
+			return "this PDF contains a script or file link in its text and is blocked"
+		}
+	}
+	return ""
+}
+
+func checkPDFStream(stream types.StreamDict, budget *int64) error {
+	data, err := decodeStream(stream, budget)
+	if err != nil {
+		return err
+	}
+	head := data[:min(len(data), headSize)]
+	if programReason(head) != "" || isArchive(head) || bytes.HasPrefix(head, []byte("PK\x03\x04")) || bytes.HasPrefix(head, []byte("%PDF-")) {
+		return errors.New("this PDF hides a program, archive or document inside its data and is blocked")
+	}
+	found, err := scanReader(bytes.NewReader(data), false, contentMarkers...)
+	if err != nil {
+		return err
+	}
+	if found != "" {
+		return errors.New("this PDF contains a script inside its data and is blocked")
+	}
+	return nil
+}
+
+// decodeStream undoes the stream filters with size limits, so a compressed bomb can't exhaust memory.
+func decodeStream(stream types.StreamDict, budget *int64) ([]byte, error) {
+	data := stream.Raw
+	for _, streamFilter := range stream.FilterPipeline {
+		var err error
+		switch streamFilter.Name {
+		case "FlateDecode", "Fl":
+			data, err = inflate(data, budget)
+		case "ASCIIHexDecode", "AHx":
+			data, err = decodeHex(data)
+		case "ASCII85Decode", "A85":
+			data, err = decodeASCII85(data, budget)
+		case "RunLengthDecode", "RL":
+			data, err = decodeRunLength(data, budget)
+		case "DCTDecode", "DCT", "JPXDecode", "CCITTFaxDecode", "CCF", "JBIG2Decode":
+			return data, nil
+		default:
+			return nil, errUnsupportedFilter
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return data, nil
+}
+
+func streamLimit(budget *int64) int64 {
+	return min(*budget, maxStreamSize)
+}
+
+// readLimited reads a decoder to the end, fails when it is too large, and charges the budget.
+func readLimited(reader io.Reader, budget *int64) ([]byte, error) {
+	limit := streamLimit(budget)
+	decoded, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if int64(len(decoded)) > limit {
+		return nil, errTooLarge
+	}
+	*budget -= int64(len(decoded))
+	if err != nil && len(decoded) == 0 {
+		return nil, errUnsupportedFilter
+	}
+	// Viewers accept a damaged end of stream, so whatever was decoded is scanned.
+	return decoded, nil
+}
+
+func inflate(data []byte, budget *int64) ([]byte, error) {
+	reader, err := zlib.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, errUnsupportedFilter
+	}
+	defer reader.Close()
+	return readLimited(reader, budget)
+}
+
+func decodeHex(data []byte) ([]byte, error) {
+	text, _, _ := bytes.Cut(data, []byte(">"))
+	text = bytes.Join(bytes.Fields(text), nil)
+	if len(text)%2 == 1 {
+		text = append(text, '0')
+	}
+	decoded, err := hex.DecodeString(string(text))
+	if err != nil {
+		return nil, errUnsupportedFilter
+	}
+	return decoded, nil
+}
+
+func decodeASCII85(data []byte, budget *int64) ([]byte, error) {
+	text := bytes.TrimPrefix(bytes.TrimSpace(data), []byte("<~"))
+	text, _, _ = bytes.Cut(text, []byte("~>"))
+	return readLimited(ascii85.NewDecoder(bytes.NewReader(bytes.Join(bytes.Fields(text), nil))), budget)
+}
+
+func decodeRunLength(data []byte, budget *int64) ([]byte, error) {
+	limit := streamLimit(budget)
+	var decoded []byte
+	for position := 0; position < len(data); {
+		length := int(data[position])
+		position++
+		switch {
+		case length == 128:
+			position = len(data)
+		case length < 128:
+			end := min(position+length+1, len(data))
+			decoded = append(decoded, data[position:end]...)
+			position = end
+		case position < len(data):
+			decoded = append(decoded, bytes.Repeat(data[position:position+1], 257-length)...)
+			position++
+		}
+		if int64(len(decoded)) > limit {
+			return nil, errTooLarge
+		}
+	}
+	*budget -= int64(len(decoded))
+	return decoded, nil
 }
 
 func checkImage(path, sniffedType string) error {
@@ -217,7 +383,7 @@ func checkImage(path, sniffedType string) error {
 			return errors.New("this PNG has hidden data after the image and is blocked")
 		}
 	}
-	return checkMarkers(path, "this image contains a script and is blocked", false, scriptMarkers...)
+	return checkMarkers(path, "this image contains a script or program and is blocked", false, contentMarkers...)
 }
 
 // pngHasTrailingData walks the chunks and reports bytes after the final IEND chunk.
@@ -253,8 +419,6 @@ func checkHiddenZip(path string) error {
 	}
 	return checkZip(path, false)
 }
-
-var errTooManyEntries = errors.New("this ZIP has too many files and is blocked")
 
 // zipEntryCount reads the end-of-central-directory record, so a huge ZIP is rejected before it is loaded.
 func zipEntryCount(path string) (count int, isZip bool, err error) {
@@ -300,9 +464,10 @@ func checkZip(path string, isOfficePackage bool) error {
 	}
 	defer reader.Close()
 
+	budget := int64(maxScanBudget)
 	var expandedSize uint64
 	for _, entry := range reader.File {
-		if err := checkZipEntry(entry, isOfficePackage); err != nil {
+		if err := checkZipEntry(entry, isOfficePackage, &budget); err != nil {
 			return err
 		}
 		if entry.UncompressedSize64 > maxZipExpandedSize || expandedSize+entry.UncompressedSize64 > maxZipExpandedSize {
@@ -313,7 +478,8 @@ func checkZip(path string, isOfficePackage bool) error {
 	return nil
 }
 
-func checkZipEntry(entry *zip.File, isOfficePackage bool) error {
+// checkZipEntry checks the name and then reads the whole file inside, within the shared scan budget.
+func checkZipEntry(entry *zip.File, isOfficePackage bool, budget *int64) error {
 	if entry.Flags&0x1 != 0 {
 		return errors.New("encrypted ZIP files can't be scanned")
 	}
@@ -341,52 +507,59 @@ func checkZipEntry(entry *zip.File, isOfficePackage bool) error {
 		}
 	}
 
-	var markers []string
+	markers := contentMarkers
 	switch {
 	case isPackageImage:
-		markers = svgMarkers
+		markers = slices.Concat(contentMarkers, svgMarkers)
 	case extension == ".rels":
-		markers = relationshipMarkers
+		markers = slices.Concat(contentMarkers, relationshipMarkers)
 	case strings.Contains(name, "externallinks/"):
-		markers = []string{"<ddelink"}
+		markers = slices.Concat(contentMarkers, []string{"<ddelink"})
 	case strings.HasPrefix(name, "word/") && extension == ".xml":
-		markers = []string{"ddeauto"}
+		markers = slices.Concat(contentMarkers, []string{"ddeauto"})
 	}
-	limit := int64(headSize)
-	if len(markers) > 0 {
-		limit = maxMarkerScanSize + 1
-	}
-	content, err := readEntry(entry, limit)
-	if err != nil || int64(len(content)) > maxMarkerScanSize {
+
+	reader, err := entry.Open()
+	if err != nil {
 		return fmt.Errorf("%s inside this ZIP can't be scanned", entry.Name)
 	}
-	if reason := programReason(content[:min(len(content), headSize)]); reason != "" || isArchive(content) || bytes.HasPrefix(content, []byte("PK\x03\x04")) {
+	defer reader.Close()
+	head := make([]byte, headSize)
+	count, _ := io.ReadFull(reader, head)
+	head = head[:count]
+	if programReason(head) != "" || isArchive(head) || bytes.HasPrefix(head, []byte("PK\x03\x04")) {
 		return fmt.Errorf("%s inside this ZIP is a program or archive and is blocked", entry.Name)
 	}
-	lowered := bytes.ToLower(content)
-	for _, marker := range markers {
-		if bytes.Contains(lowered, []byte(marker)) {
-			return fmt.Errorf("%s inside this ZIP contains active content and is blocked", entry.Name)
-		}
+	found, err := scanReader(io.MultiReader(bytes.NewReader(head), &budgetReader{reader: reader, remaining: budget}), false, markers...)
+	if err != nil {
+		return fmt.Errorf("%s inside this ZIP is too large to scan completely", entry.Name)
+	}
+	if found != "" {
+		return fmt.Errorf("%s inside this ZIP contains active content and is blocked", entry.Name)
 	}
 	return nil
 }
 
-// readEntry returns the start of a ZIP entry, at most limit bytes.
-func readEntry(entry *zip.File, limit int64) ([]byte, error) {
-	reader, err := entry.Open()
-	if err != nil {
-		return nil, err
+// budgetReader fails once the shared scan budget is used up, which stops zip bombs.
+type budgetReader struct {
+	reader    io.Reader
+	remaining *int64
+}
+
+func (limited *budgetReader) Read(buffer []byte) (int, error) {
+	count, err := limited.reader.Read(buffer)
+	*limited.remaining -= int64(count)
+	if *limited.remaining < 0 {
+		return count, errTooLarge
 	}
-	defer reader.Close()
-	return io.ReadAll(io.LimitReader(reader, limit))
+	return count, err
 }
 
 // programReason names what a file's first bytes show, or returns an empty string.
 func programReason(head []byte) string {
 	lowered := bytes.ToLower(head)
 	switch {
-	case bytes.HasPrefix(head, []byte("MZ")) && bytes.IndexByte(head[:min(len(head), 64)], 0) >= 0:
+	case isWindowsProgram(head):
 		return "this file is a Windows program"
 	case bytes.HasPrefix(head, []byte("\x7fELF")), bytes.HasPrefix(head, []byte("\x00asm")),
 		bytes.HasPrefix(head, []byte{0xFE, 0xED, 0xFA, 0xCE}), bytes.HasPrefix(head, []byte{0xFE, 0xED, 0xFA, 0xCF}),
@@ -405,6 +578,18 @@ func programReason(head []byte) string {
 		return "this file is an internet shortcut"
 	}
 	return ""
+}
+
+// isWindowsProgram checks for the MZ header and the PE header it points to.
+func isWindowsProgram(head []byte) bool {
+	if len(head) < 64 || !bytes.HasPrefix(head, []byte("MZ")) {
+		return false
+	}
+	peOffset := int(binary.LittleEndian.Uint32(head[0x3C:]))
+	if peOffset < 0 || peOffset > 1<<20 {
+		return false
+	}
+	return peOffset+4 > len(head) || bytes.HasPrefix(head[peOffset:], []byte("PE\x00\x00"))
 }
 
 func isArchive(head []byte) bool {
@@ -429,15 +614,18 @@ func checkMarkers(path, reason string, ignoreNul bool, markers ...string) error 
 	return nil
 }
 
-// containsAny reads the file in chunks and matches lowercase markers case-insensitively.
-// With ignoreNul it also finds ASCII text saved as UTF-16.
 func containsAny(path string, ignoreNul bool, markers ...string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
+	return scanReader(file, ignoreNul, markers...)
+}
 
+// scanReader reads to the end in chunks and matches lowercase markers case-insensitively.
+// With ignoreNul it also finds ASCII text saved as UTF-16.
+func scanReader(reader io.Reader, ignoreNul bool, markers ...string) (string, error) {
 	longest := 0
 	for _, marker := range markers {
 		longest = max(longest, len(marker))
@@ -445,7 +633,7 @@ func containsAny(path string, ignoreNul bool, markers ...string) (string, error)
 	buffer := make([]byte, 1<<20)
 	var carry []byte
 	for {
-		count, readErr := file.Read(buffer)
+		count, readErr := reader.Read(buffer)
 		lowered := bytes.ToLower(buffer[:count])
 		if ignoreNul {
 			lowered = bytes.ReplaceAll(lowered, []byte{0}, nil)

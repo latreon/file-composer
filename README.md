@@ -11,7 +11,7 @@ Make files smaller from the command line, a desktop app or the browser. Written 
 - TAR.ZST archives for the smallest size. They need the `zstd` tool to open, for example `zstd -dc archive.tar.zst | tar -x`.
 - PDF, PNG and JPG optimization. PDF uses Ghostscript when it is installed and pdfcpu otherwise. Image output is lossy and scales large images down, then runs through `jpegtran` or `oxipng` when they are installed.
 - Extraction of ZIP and TAR.ZST archives.
-- Upload checks in the web interface. Programs, scripts, web pages, Office macros, PDFs with JavaScript, files that don't match their extension, and archives that can't be scanned are rejected.
+- Upload checks in the web interface. Every file is read all the way through, including every stream inside a PDF and every file inside a ZIP or Office document. Programs, scripts, web pages, Office macros, PDFs with JavaScript, attachments or hidden payloads, files that don't match their extension, decompression bombs, and archives that can't be scanned are rejected.
 - Web interface in light and dark mode, with upload progress and a before and after size comparison.
 
 ## Speed
