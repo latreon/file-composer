@@ -112,7 +112,7 @@ a {
 }
 
 .animate-painting-in {
-  animation: painting-in 1.8s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: painting-in 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-rise-in {

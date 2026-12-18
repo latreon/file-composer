@@ -17,6 +17,7 @@ export default function Header({ isCompact = false }: HeaderProps) {
                     alt=""
                     fill
                     priority
+                    unoptimized
                     sizes="100vw"
                     placeholder="blur"
                     className="animate-painting-in object-cover object-[50%_60%]"
