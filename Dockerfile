@@ -12,5 +12,7 @@ WORKDIR /app
 COPY --from=api-build /api-server ./api-server
 COPY web-ui ./web-ui
 RUN cd web-ui && npm ci && npm run build
-RUN mkdir -p uploads compressed && chmod -R 777 /app
-CMD ["sh", "-c", "./api-server & cd web-ui && npx next start -p ${PORT:-10000}"]
+RUN mkdir -p uploads compressed && chown node:node uploads compressed web-ui/.next
+USER node
+# The API restarts by itself if a hostile file ever crashes it.
+CMD ["sh", "-c", "(while true; do ./api-server; sleep 1; done) & cd web-ui && npx next start -p ${PORT:-10000}"]

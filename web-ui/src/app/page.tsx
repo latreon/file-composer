@@ -3,7 +3,6 @@
 import { useState } from 'react'
 import FileUpload from '@/components/FileUpload'
 import CompressionResult from '@/components/CompressionResult'
-import FormatSelector from '@/components/FormatSelector'
 import Header from '@/components/Header'
 import Footer from '@/components/Footer'
 
@@ -17,7 +16,6 @@ interface CompressionResponse {
 }
 
 export default function Home() {
-    const [format, setFormat] = useState<string>('')
     const [isLoading, setIsLoading] = useState<boolean>(false)
     const [result, setResult] = useState<CompressionResponse | null>(null)
     const [uploadingFile, setUploadingFile] = useState<File | null>(null)
@@ -32,12 +30,6 @@ export default function Home() {
 
         const formData = new FormData()
         formData.append('file', file)
-
-        // The API checks that the format matches the file extension.
-        const requestFormat = format === 'jpg' && file.name.toLowerCase().endsWith('.jpeg') ? 'jpeg' : format
-        if (requestFormat) {
-            formData.append('format', requestFormat)
-        }
 
         const request = new XMLHttpRequest()
         request.open('POST', '/api/compress')
@@ -78,20 +70,13 @@ export default function Home() {
                         <CompressionResult
                             result={result}
                             fileName={uploadingFile?.name}
-                            format={format}
                             onReset={() => setResult(null)}
                         />
                     ) : (
-                        <div className="space-y-[clamp(16px,2.6vh,24px)]">
-                            <FormatSelector
-                                selected={format}
-                                onSelect={setFormat}
-                                disabled={isLoading}
-                            />
+                        <div>
                             <FileUpload
                                 onFileSelect={handleCompression}
                                 isLoading={isLoading}
-                                format={format}
                                 uploadingFile={uploadingFile}
                                 uploadProgress={uploadProgress}
                             />

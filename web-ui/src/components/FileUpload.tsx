@@ -5,27 +5,14 @@ import { formatBytes } from '@/utils/formatBytes'
 
 const maxUploadSize = 100 * 1024 * 1024
 
-const requiredExtensions: Record<string, string[]> = {
-    pdf: ['.pdf'],
-    png: ['.png'],
-    jpg: ['.jpg', '.jpeg'],
-}
-
-const acceptedTypes: Record<string, Record<string, string[]>> = {
-    pdf: { 'application/pdf': ['.pdf'] },
-    png: { 'image/png': ['.png'] },
-    jpg: { 'image/jpeg': ['.jpg', '.jpeg'] },
-}
-
 interface FileUploadProps {
     onFileSelect: (file: File) => void
     isLoading: boolean
-    format: string
     uploadingFile: File | null
     uploadProgress: number
 }
 
-export default function FileUpload({ onFileSelect, isLoading, format, uploadingFile, uploadProgress }: FileUploadProps) {
+export default function FileUpload({ onFileSelect, isLoading, uploadingFile, uploadProgress }: FileUploadProps) {
     const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
     const onDrop = useCallback(
@@ -41,16 +28,10 @@ export default function FileUpload({ onFileSelect, isLoading, format, uploadingF
                 return
             }
 
-            const extensions = requiredExtensions[format]
-            if (extensions && !extensions.some((extension) => file.name.toLowerCase().endsWith(extension))) {
-                setErrorMessage(`${format.toUpperCase()} compression needs a ${extensions.join(' or ')} file. Pick another file or switch to Auto.`)
-                return
-            }
-
             setErrorMessage(null)
             onFileSelect(file)
         },
-        [onFileSelect, format]
+        [onFileSelect]
     )
 
     const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
@@ -59,7 +40,6 @@ export default function FileUpload({ onFileSelect, isLoading, format, uploadingF
         multiple: false,
         maxSize: maxUploadSize,
         noClick: true,
-        accept: acceptedTypes[format],
     })
 
     if (isLoading && uploadingFile) {
@@ -84,7 +64,7 @@ export default function FileUpload({ onFileSelect, isLoading, format, uploadingF
                 <p className="mt-3 text-[14px] text-muted">
                     {isUploading
                         ? `Uploading ${Math.round(uploadProgress * 100)}%`
-                        : format === 'pdf' ? 'Optimizing PDF…' : 'Compressing your file…'}
+                        : uploadingFile.name.toLowerCase().endsWith('.pdf') ? 'Optimizing PDF…' : 'Compressing your file…'}
                 </p>
             </div>
         )
@@ -116,8 +96,7 @@ export default function FileUpload({ onFileSelect, isLoading, format, uploadingF
                     Choose a file
                 </button>
                 <p className="mt-[clamp(12px,2vh,20px)] text-[13px] text-muted">
-                    {requiredExtensions[format] ? `${format.toUpperCase()} files only` : 'Any file type supported'} · Max size: 100 MB ·{' '}
-                    {format ? `Will be compressed as .${format}` : 'Keeps its original format'}
+                    Max size: 100 MB · Keeps PDF, PNG and JPG as they are, zips everything else
                 </p>
             </div>
         </div>

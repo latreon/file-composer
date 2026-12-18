@@ -11,7 +11,6 @@ interface CompressionResultProps {
         inputSize?: number
     }
     fileName?: string
-    format?: string
     onReset: () => void
 }
 
@@ -41,7 +40,8 @@ function useCountUp(target: number) {
     return value
 }
 
-export default function CompressionResult({ result, fileName, format, onReset }: CompressionResultProps) {
+export default function CompressionResult({ result, fileName, onReset }: CompressionResultProps) {
+    const isPdf = fileName?.toLowerCase().endsWith('.pdf')
     const inputSize = result.inputSize ?? 0
     const outputSize = result.outputSize ?? 0
     const savedBytes = Math.max(inputSize - outputSize, 0)
@@ -61,7 +61,7 @@ export default function CompressionResult({ result, fileName, format, onReset }:
             <div className="px-1 py-6 text-center" role="alert">
                 <FiAlertCircle aria-hidden className="mx-auto h-7 w-7 stroke-[1.5] text-danger" />
                 <h2 className="mt-4 text-[24px] font-medium tracking-[-0.02em]">
-                    {format === 'pdf' ? 'PDF optimization failed' : 'Compression failed'}
+                    {isPdf ? 'PDF optimization failed' : 'Compression failed'}
                 </h2>
                 <p className="mx-auto mt-2 max-w-[52ch] text-[15px] text-muted">{result.message}</p>
                 <button onClick={onReset} className="button-primary mt-6">
@@ -79,7 +79,7 @@ export default function CompressionResult({ result, fileName, format, onReset }:
                     <FiCheck aria-hidden className="h-4 w-4 stroke-[2.5]" />
                 </span>
                 <h2 className="text-[22px] font-medium tracking-[-0.02em]">
-                    {format === 'pdf' ? 'PDF optimized' : 'Compression complete'}
+                    {isPdf ? 'PDF optimized' : 'Compression complete'}
                 </h2>
             </div>
 
@@ -128,7 +128,7 @@ export default function CompressionResult({ result, fileName, format, onReset }:
             <div className="mt-[clamp(14px,2.8vh,32px)] flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
                 <a href={result.downloadLink} className="button-primary" download>
                     <FiArrowDown aria-hidden />
-                    {format === 'pdf' ? 'Download optimized PDF' : 'Download compressed file'}
+                    {isPdf ? 'Download optimized PDF' : 'Download compressed file'}
                 </a>
                 <button onClick={onReset} className="button-quiet">
                     Compress another file

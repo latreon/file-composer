@@ -3,6 +3,7 @@ package archiver
 import (
 	"archive/tar"
 	"archive/zip"
+	"context"
 	"fmt"
 	"hash/crc32"
 	"image"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/latreon/file-compressor/pkg/utils"
@@ -21,6 +23,9 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 	"golang.org/x/image/draw"
 )
+
+// externalToolTimeout stops a damaged or hostile file from keeping Ghostscript, jpegtran or oxipng running forever.
+const externalToolTimeout = 2 * time.Minute
 
 // Compress compresses files or directories at sourcePath to destPath using the specified format
 func Compress(sourcePath, destPath, format string) error {
@@ -183,7 +188,7 @@ func compressPNG(sourcePath, destPath string) error {
 	}
 
 	optimizedPath := destPath + ".optimized"
-	keepIfSmaller(destPath, optimizedPath, exec.Command("oxipng", "-o", "4", "--strip", "safe", "-q", "--out", optimizedPath, destPath))
+	keepIfSmaller(destPath, optimizedPath, "oxipng", "-o", "4", "--strip", "safe", "-q", "--out", optimizedPath, destPath)
 	return nil
 }
 
@@ -255,15 +260,17 @@ func compressJPEG(sourcePath, destPath string) error {
 	}
 
 	optimizedPath := destPath + ".optimized"
-	keepIfSmaller(destPath, optimizedPath, exec.Command("jpegtran", "-copy", "none", "-optimize", "-progressive", "-outfile", optimizedPath, destPath))
+	keepIfSmaller(destPath, optimizedPath, "jpegtran", "-copy", "none", "-optimize", "-progressive", "-outfile", optimizedPath, destPath)
 	return nil
 }
 
 // keepIfSmaller runs a lossless image optimizer and keeps its output only when it is smaller.
 // A missing tool leaves the image as it is, the same as the Ghostscript step for PDFs.
-func keepIfSmaller(imagePath, optimizedPath string, optimizer *exec.Cmd) {
+func keepIfSmaller(imagePath, optimizedPath, tool string, arguments ...string) {
 	defer os.Remove(optimizedPath)
-	if optimizer.Run() != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), externalToolTimeout)
+	defer cancel()
+	if exec.CommandContext(ctx, tool, arguments...).Run() != nil {
 		return
 	}
 	originalInfo, originalErr := os.Stat(imagePath)
@@ -284,7 +291,10 @@ func compressPDF(sourcePath, destPath string) error {
 	var err error
 	
 	// Try using Ghostscript for better compression
-	cmd := exec.Command("gs", 
+	ghostscriptContext, cancelGhostscript := context.WithTimeout(context.Background(), externalToolTimeout)
+	defer cancelGhostscript()
+	cmd := exec.CommandContext(ghostscriptContext, "gs",
+		"-dSAFER",
 		"-sDEVICE=pdfwrite",
 		"-dPDFSETTINGS=/screen", // Options: /screen (72dpi), /ebook (150dpi), /printer (300dpi), /prepress (300dpi+)
 		"-dCompatibilityLevel=1.4",
