@@ -112,4 +112,4 @@ Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) to get set up
 
 ## License
 
-[MIT](LICENSE). The background painting in the web interface is J. M. W. Turner's *The Fighting Temeraire* (1839, National Gallery, London), which is in the public domain.
+[MIT](LICENSE)
