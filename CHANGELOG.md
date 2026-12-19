@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/latreon/file-composer/compare/v0.2.0...v0.2.1) (2026-12-19)
+
+
+### Documentation
+
+* **readme:** update demo gif for new web design and guard nil progress tracker ([38bcaf0](https://github.com/latreon/file-composer/commit/38bcaf0dffc3e1fd505529748cbd09989ed8475b))
+
 ## [0.2.0](https://github.com/latreon/file-composer/compare/v0.1.0...v0.2.0) (2026-12-19)
 
 
