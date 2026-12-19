@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/latreon/file-composer/compare/v0.2.1...v0.2.2) (2026-12-19)
+
+
+### Documentation
+
+* **readme:** add live demo link ([9f206b4](https://github.com/latreon/file-composer/commit/9f206b4092dce9ae1377a196a0d85c41268bc6a8))
+
 ## [0.2.1](https://github.com/latreon/file-composer/compare/v0.2.0...v0.2.1) (2026-12-19)
 
 
