@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.2.0](https://github.com/latreon/file-composer/compare/v0.1.0...v0.2.0) (2026-12-19)
+
+
+### Features
+
+* **web:** auto format and upload security checks ([8e636ad](https://github.com/latreon/file-composer/commit/8e636ad82a1a282f3d0664ef0c098bdcd8b24f42))
+* **web:** scan full file content for hidden scripts ([966e271](https://github.com/latreon/file-composer/commit/966e271a27fe84c83f69efa28cde9ac358589e3a))
+
+
+### Bug fixes
+
+* **api,archiver,web:** harden download path, deduplicate zip extract, drop unused deps ([babdd70](https://github.com/latreon/file-composer/commit/babdd70d168c4a4a4160094152e0bd7ce761ea1a))
+
+
+### Performance
+
+* **web:** load background painting faster ([7a8737e](https://github.com/latreon/file-composer/commit/7a8737e0c548a873e85185c8cdedecd5bc719c70))
+* **web:** shrink background painting ([fc101b6](https://github.com/latreon/file-composer/commit/fc101b6ba1e844d4aa0d5121f08756c704588356))
+
+
+### Documentation
+
+* **readme:** remove painting credit ([182bb2d](https://github.com/latreon/file-composer/commit/182bb2dba3188d426bffdef0fce8c009983071e1))
+
 ## 0.1.0 (2026-12-17)
 
 
