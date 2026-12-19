@@ -2,7 +2,7 @@
 
 Make files smaller from the command line, a desktop app or the browser. Written in Go, with a Next.js web interface.
 
-![Compressing a 5.4 MB CSV file to 1.5 MB in the web interface](docs/demo.gif)
+![Compressing a 5.7 MB CSV file to 20.8 KB in the web interface](docs/demo.gif)
 
 ## Features
 

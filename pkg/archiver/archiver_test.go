@@ -140,3 +140,18 @@ func TestExtractTarZst(t *testing.T) {
 		t.Fatalf("expected illegal file path error, got: %v", err)
 	}
 }
+
+func TestCompressWithNilProgress(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "data.txt")
+	if err := os.WriteFile(src, []byte("compressible text data "), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "out.zip")
+	if err := CompressWithProgress(src, dst, "zip", nil); err != nil {
+		t.Fatalf("CompressWithProgress with nil tracker failed: %v", err)
+	}
+	if _, err := os.Stat(dst); err != nil {
+		t.Fatalf("expected output zip %s: %v", dst, err)
+	}
+}

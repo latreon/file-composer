@@ -23,6 +23,9 @@ func NewProgressCallback(callback ProgressCallback) *ProgressTracker {
 
 // SetTotalSize sets the total size for progress calculation
 func (pt *ProgressTracker) SetTotalSize(size int64) {
+	if pt == nil {
+		return
+	}
 	pt.totalSize = size
 	// Report initial progress
 	pt.ReportProgress(0)
@@ -30,22 +33,27 @@ func (pt *ProgressTracker) SetTotalSize(size int64) {
 
 // AddProgress adds to the progress counter and reports the current progress
 func (pt *ProgressTracker) AddProgress(bytes int64) {
+	if pt == nil {
+		return
+	}
 	pt.written += bytes
 	pt.ReportProgress(pt.written)
 }
 
 // ReportProgress reports the current progress through the callback
 func (pt *ProgressTracker) ReportProgress(bytesWritten int64) {
-	if pt.callback != nil {
-		pt.callback(bytesWritten, pt.totalSize)
+	if pt == nil || pt.callback == nil {
+		return
 	}
+	pt.callback(bytesWritten, pt.totalSize)
 }
 
 // SetComplete marks the progress as complete
 func (pt *ProgressTracker) SetComplete() {
-	if pt.callback != nil {
-		pt.callback(pt.totalSize, pt.totalSize)
+	if pt == nil || pt.callback == nil {
+		return
 	}
+	pt.callback(pt.totalSize, pt.totalSize)
 }
 
 // ProgressWriter is an io.Writer that reports progress
