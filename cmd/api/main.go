@@ -43,16 +43,10 @@ type CompressResponse struct {
 	InputSize    int64  `json:"inputSize,omitempty"`
 }
 
-// Progress structure for websocket updates
-type ProgressUpdate struct {
-	Percentage float64 `json:"percentage"`
-	Stage      string  `json:"stage"`
-	FileName   string  `json:"fileName"`
-}
-
 func main() {
 	// Ensure upload and compressed directories exist
 	ensureDirectories()
+	cleanup()
 
 	// Start cleanup routine
 	go cleanupRoutine()
@@ -62,11 +56,7 @@ func main() {
 
 	// API routes
 	r.HandleFunc("/api/compress", handleCompressFile).Methods("POST")
-	r.HandleFunc("/api/formats", handleGetFormats).Methods("GET")
 	r.HandleFunc("/download/{filename}", handleDownload).Methods("GET")
-
-	// Serve the Next.js app later (if we want to serve it from the same Go server)
-	// r.PathPrefix("/").Handler(http.FileServer(http.Dir("./web-ui/out")))
 
 	// Apply CORS middleware
 	c := cors.New(cors.Options{
@@ -172,16 +162,6 @@ func removeOldFiles(dir string) {
 	}
 }
 
-// handleGetFormats returns the supported compression formats
-func handleGetFormats(w http.ResponseWriter, r *http.Request) {
-	formats := []string{"pdf", "zip", "tar.zst", "png", "jpg", "jpeg"}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"formats": formats,
-	})
-}
-
 // handleCompressFile compresses an uploaded file
 func handleCompressFile(w http.ResponseWriter, r *http.Request) {
 	// Set JSON content type
@@ -240,6 +220,9 @@ func handleCompressFile(w http.ResponseWriter, r *http.Request) {
 	select {
 	case jobSlots <- struct{}{}:
 		defer func() { <-jobSlots }()
+	case <-r.Context().Done():
+		respondWithError(w, http.StatusRequestTimeout, "Upload cancelled")
+		return
 	case <-time.After(jobWaitTimeout):
 		respondWithError(w, http.StatusServiceUnavailable, "The server is busy. Try again in a minute.")
 		return
@@ -262,18 +245,11 @@ func handleCompressFile(w http.ResponseWriter, r *http.Request) {
 	outputFilename := fmt.Sprintf("%s_%s_compressed.%s", token, baseName, format)
 	outputPath := filepath.Join(compressedDir, outputFilename)
 
-	// Create progress tracker
-	progressTracker := archiver.NewProgressCallback(func(bytesWritten, totalSize int64) {
-		if totalSize > 0 {
-			percentage := float64(bytesWritten) / float64(totalSize) * 100
-			log.Printf("Compression progress: %.2f%% (%d/%d bytes)", percentage, bytesWritten, totalSize)
-		}
-	})
-
 	// Compress the file
 	log.Printf("Compressing file from %s to %s with format %s", uploadPath, outputPath, format)
-	err = archiver.CompressWithProgress(uploadPath, outputPath, format, progressTracker)
+	err = archiver.CompressWithProgress(uploadPath, outputPath, format, nil)
 	if err != nil {
+		os.Remove(outputPath)
 		log.Printf("Error compressing file: %v", err)
 		respondWithError(w, http.StatusInternalServerError, "Compression failed. The file may be damaged or unsupported.")
 		return
@@ -368,16 +344,17 @@ func handleDownload(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	filename := vars["filename"]
 
-	// Validate filename to prevent directory traversal
-	if filepath.Base(filename) != filename || strings.IndexFunc(filename, func(character rune) bool { return !isSafeCharacter(character) }) >= 0 {
+	// Validate filename to prevent directory traversal or directory listing
+	if filename == "" || filename == "." || filename == ".." || filepath.Base(filename) != filename || strings.IndexFunc(filename, func(character rune) bool { return !isSafeCharacter(character) }) >= 0 {
 		http.Error(w, "Invalid filename", http.StatusBadRequest)
 		return
 	}
 
 	filePath := filepath.Join(compressedDir, filename)
 
-	// Check if file exists
-	if _, err := os.Stat(filePath); os.IsNotExist(err) {
+	// Check if file exists and is not a directory
+	info, err := os.Stat(filePath)
+	if err != nil || info.IsDir() {
 		http.Error(w, "File not found", http.StatusNotFound)
 		return
 	}

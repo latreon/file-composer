@@ -741,7 +741,10 @@ func extractZip(sourcePath, destPath string) error {
 
 	// Extract each file
 	for _, file := range reader.File {
-		err := extractZipFileWithProgress(file, destPath, progress)
+		err := extractZipEntry(file, destPath, func(written int64) {
+			progress.BytesWritten += written
+			progress.DisplayProgress()
+		})
 		if err != nil {
 			return err
 		}
@@ -750,17 +753,14 @@ func extractZip(sourcePath, destPath string) error {
 	return nil
 }
 
-// extractZipFileWithProgress extracts a single file from a ZIP archive with progress tracking
-func extractZipFileWithProgress(file *zip.File, destPath string, progress *utils.ProgressWriter) error {
-	// Prepare full path for extraction
+// extractZipEntry extracts a single ZIP entry with zip-slip protection and an optional byte callback.
+func extractZipEntry(file *zip.File, destPath string, onBytes func(int64)) error {
 	filePath := filepath.Join(destPath, file.Name)
-
-	// Check for zip slip vulnerability (traversal attack)
-	if !strings.HasPrefix(filePath, filepath.Clean(destPath)+string(os.PathSeparator)) {
+	cleanDest := filepath.Clean(destPath)
+	if filePath != cleanDest && !strings.HasPrefix(filePath, cleanDest+string(os.PathSeparator)) {
 		return fmt.Errorf("illegal file path: %s", filePath)
 	}
 
-	// Create directory tree
 	if file.FileInfo().IsDir() {
 		if err := os.MkdirAll(filePath, 0755); err != nil {
 			return fmt.Errorf("failed to create directory: %w", err)
@@ -768,50 +768,44 @@ func extractZipFileWithProgress(file *zip.File, destPath string, progress *utils
 		return nil
 	}
 
-	// Create the directory tree for the file
 	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
 		return fmt.Errorf("failed to create directory structure: %w", err)
 	}
 
-	// Create the file
 	outFile, err := os.Create(filePath)
 	if err != nil {
 		return fmt.Errorf("failed to create file: %w", err)
 	}
 	defer outFile.Close()
 
-	// Open the file inside the archive
 	inFile, err := file.Open()
 	if err != nil {
 		return fmt.Errorf("failed to open file in archive: %w", err)
 	}
 	defer inFile.Close()
 
-	// Copy contents with progress tracking
-	buffer := make([]byte, 32*1024) // 32KB buffer
+	buffer := make([]byte, 32*1024)
 	for {
-		bytesRead, err := inFile.Read(buffer)
-		if err != nil && err != io.EOF {
-			return fmt.Errorf("failed to read from archive: %w", err)
+		bytesRead, readErr := inFile.Read(buffer)
+		if readErr != nil && readErr != io.EOF {
+			return fmt.Errorf("failed to read from archive: %w", readErr)
 		}
-
 		if bytesRead > 0 {
-			_, err := outFile.Write(buffer[:bytesRead])
-			if err != nil {
+			if _, err := outFile.Write(buffer[:bytesRead]); err != nil {
 				return fmt.Errorf("failed to write to file: %w", err)
 			}
-
-			// Update progress
-			progress.BytesWritten += int64(bytesRead)
-			progress.DisplayProgress()
+			if onBytes != nil {
+				onBytes(int64(bytesRead))
+			}
 		}
-
-		if err == io.EOF {
+		if readErr == io.EOF {
 			break
 		}
 	}
 
-	// Restore file permissions
+	if err := outFile.Close(); err != nil {
+		return fmt.Errorf("failed to close file: %w", err)
+	}
 	if err := os.Chmod(filePath, file.Mode()); err != nil {
 		return fmt.Errorf("failed to set file permissions: %w", err)
 	}
@@ -859,7 +853,9 @@ func extractZipWithProgress(sourcePath, destPath string, progressTracker *Progre
 
 	// Extract each file
 	for _, file := range reader.File {
-		err := extractZipFileWithProgressTracker(file, destPath, progressTracker)
+		err := extractZipEntry(file, destPath, func(written int64) {
+			progressTracker.AddProgress(written)
+		})
 		if err != nil {
 			return err
 		}
@@ -867,74 +863,6 @@ func extractZipWithProgress(sourcePath, destPath string, progressTracker *Progre
 
 	// Mark progress as complete
 	progressTracker.SetComplete()
-
-	return nil
-}
-
-// extractZipFileWithProgressTracker extracts a single file from a ZIP archive with progress tracking
-func extractZipFileWithProgressTracker(file *zip.File, destPath string, progressTracker *ProgressTracker) error {
-	// Prepare full path for extraction
-	filePath := filepath.Join(destPath, file.Name)
-
-	// Check for zip slip vulnerability (traversal attack)
-	if !strings.HasPrefix(filePath, filepath.Clean(destPath)+string(os.PathSeparator)) {
-		return fmt.Errorf("illegal file path: %s", filePath)
-	}
-
-	// Create directory tree
-	if file.FileInfo().IsDir() {
-		if err := os.MkdirAll(filePath, 0755); err != nil {
-			return fmt.Errorf("failed to create directory: %w", err)
-		}
-		return nil
-	}
-
-	// Create the directory tree for the file
-	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
-		return fmt.Errorf("failed to create directory structure: %w", err)
-	}
-
-	// Create the file
-	outFile, err := os.Create(filePath)
-	if err != nil {
-		return fmt.Errorf("failed to create file: %w", err)
-	}
-	defer outFile.Close()
-
-	// Open the file inside the archive
-	inFile, err := file.Open()
-	if err != nil {
-		return fmt.Errorf("failed to open file in archive: %w", err)
-	}
-	defer inFile.Close()
-
-	// Copy contents with progress tracking
-	buffer := make([]byte, 32*1024) // 32KB buffer
-	for {
-		bytesRead, err := inFile.Read(buffer)
-		if err != nil && err != io.EOF {
-			return fmt.Errorf("failed to read from archive: %w", err)
-		}
-
-		if bytesRead > 0 {
-			_, err := outFile.Write(buffer[:bytesRead])
-			if err != nil {
-				return fmt.Errorf("failed to write to file: %w", err)
-			}
-
-			// Update progress
-			progressTracker.AddProgress(int64(bytesRead))
-		}
-
-		if err == io.EOF {
-			break
-		}
-	}
-
-	// Restore file permissions
-	if err := os.Chmod(filePath, file.Mode()); err != nil {
-		return fmt.Errorf("failed to set file permissions: %w", err)
-	}
 
 	return nil
 }
@@ -985,7 +913,8 @@ func extractTarZst(sourcePath, destPath string, progressTracker *ProgressTracker
 		}
 
 		filePath := filepath.Join(destPath, header.Name)
-		if !strings.HasPrefix(filePath, filepath.Clean(destPath)+string(os.PathSeparator)) {
+		cleanDest := filepath.Clean(destPath)
+		if filePath != cleanDest && !strings.HasPrefix(filePath, cleanDest+string(os.PathSeparator)) {
 			return fmt.Errorf("illegal file path: %s", filePath)
 		}
 
