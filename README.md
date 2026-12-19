@@ -2,7 +2,7 @@
 
 Make files smaller from the command line, a desktop app or the browser. Written in Go, with a Next.js web interface.
 
-**Live demo:** https://file-composer.onrender.com/
+**Live demo:** https://file-composer.onrender.com
 
 ![Compressing a 5.7 MB CSV file to 20.8 KB in the web interface](docs/demo.gif)
 
