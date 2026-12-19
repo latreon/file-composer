@@ -98,18 +98,12 @@ cd web-ui && npm install && npm run dev
 | `web-ui` | Next.js web interface |
 | `uploads`, `compressed` | Temporary files of the API |
 
-`./clean.sh` removes build output and temporary files.
-
 ## Roadmap
 
 - 7z support
 - AES-256 encryption
 - Archive splitting
 - Selective extraction
-
-## Contributing
-
-Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) to get set up, and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
